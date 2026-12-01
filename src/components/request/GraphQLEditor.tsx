@@ -1,7 +1,19 @@
 import * as React from 'react';
-import { BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, Wand2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
 import { CodeEditor } from '@/components/editor/CodeEditor';
-import { SchemaDocsPanel } from '@/components/graphql/SchemaDocsPanel';
+import {
+  SchemaDocsPanel,
+  type SchemaDocsTarget,
+} from '@/components/graphql/SchemaDocsPanel';
 import { ActionTooltip } from '@/components/ui/action-tooltip';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,13 +27,21 @@ import {
 import {
   appendOperationToDocument,
   buildOperationFromField,
+  extractActiveOperationContext,
   extractOperations,
   formatGraphQL,
   formatVariablesJson,
   mergeVariablesJson,
   type GraphQLRootOperationKind,
 } from '@/lib/graphql';
+import { subscribeGraphQLAction } from '@/lib/graphql-actions';
+import {
+  autoFixGraphQLDocument,
+  validateGraphQLDocument,
+} from '@/lib/graphql-autofix';
+import { notify } from '@/store/useNotificationStore';
 import { resolveEndpointKey, useSchemaStore } from '@/store/useSchemaStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import { useTabsStore } from '@/store/useTabsStore';
 
 const MIN_VARS_HEIGHT = 72;
@@ -60,9 +80,15 @@ export function GraphQLEditor() {
 
   const byEndpoint = useSchemaStore((s) => s.byEndpoint);
   const fetchSchemaForTab = useSchemaStore((s) => s.fetchSchemaForTab);
+  const ensureSchemaForTab = useSchemaStore((s) => s.ensureSchemaForTab);
+  const autoValidateGraphqlOnOpen = useSettingsStore(
+    (s) => s.settings.autoValidateGraphqlOnOpen !== false,
+  );
 
   const [showDocs, setShowDocs] = React.useState(false);
-  const [docsFocusType, setDocsFocusType] = React.useState<string | undefined>();
+  const [docsTarget, setDocsTarget] = React.useState<SchemaDocsTarget | undefined>();
+  const [docsTargetNonce, setDocsTargetNonce] = React.useState(0);
+  const [showIssuesDetail, setShowIssuesDetail] = React.useState(false);
   const [showVariables, setShowVariables] = React.useState(true);
   const [variablesHeight, setVariablesHeight] = React.useState(() =>
     readStoredNumber('riftql-gql-vars-height', DEFAULT_VARS_HEIGHT, MIN_VARS_HEIGHT, MAX_VARS_HEIGHT),
@@ -76,9 +102,22 @@ export function GraphQLEditor() {
   const dragModeRef = React.useRef<'vars' | 'docs' | null>(null);
   const varsHeightRef = React.useRef(variablesHeight);
   const docsWidthRef = React.useRef(docsWidth);
+  const triggerFetchSchemaRef = React.useRef<() => void>(() => {});
+  const tabRef = React.useRef(tab);
+  tabRef.current = tab;
 
   varsHeightRef.current = variablesHeight;
   docsWidthRef.current = docsWidth;
+
+  React.useEffect(() => {
+    return subscribeGraphQLAction((action) => {
+      if (action === 'fetchSchema') {
+        triggerFetchSchemaRef.current();
+      } else if (action === 'toggleDocs') {
+        setShowDocs((v) => !v);
+      }
+    });
+  }, []);
 
   React.useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
@@ -125,13 +164,54 @@ export function GraphQLEditor() {
     () => (tab ? extractOperations(tab.draft.graphql.query) : []),
     [tab?.draft.graphql.query],
   );
+  const activeOperation = React.useMemo(
+    () =>
+      tab
+        ? extractActiveOperationContext(tab.draft.graphql.query, tab.draft.graphql.operationName)
+        : null,
+    [tab?.draft.graphql.query, tab?.draft.graphql.operationName],
+  );
+  const endpointKey = tab
+    ? resolveEndpointKey(tab.draft.url, tab.collectionId, tab.folderId)
+    : '';
+  const schemaEntry = endpointKey ? byEndpoint[endpointKey] : undefined;
+
+  React.useEffect(() => {
+    const currentTab = tabRef.current;
+    if (!currentTab || !endpointKey || !autoValidateGraphqlOnOpen) return;
+    if (!currentTab.draft.graphql.query.trim()) return;
+    void ensureSchemaForTab(currentTab, { silent: true });
+  }, [tab?.id, endpointKey, autoValidateGraphqlOnOpen, ensureSchemaForTab]);
+
+  const validationReport = React.useMemo(() => {
+    if (!tab || !schemaEntry?.schema) return null;
+    return validateGraphQLDocument(schemaEntry.schema, tab.draft.graphql.query);
+  }, [schemaEntry?.schema, tab?.draft.graphql.query]);
+
+  React.useEffect(() => {
+    if (!validationReport || validationReport.valid) {
+      setShowIssuesDetail(false);
+    }
+  }, [validationReport]);
 
   if (!tab) return null;
 
   const { draft } = tab;
-  const endpointKey = resolveEndpointKey(draft.url, tab.collectionId, tab.folderId);
-  const schemaEntry = endpointKey ? byEndpoint[endpointKey] : undefined;
   const namedOperations = operations.filter((op) => Boolean(op.name));
+
+  const openDocsAt = (field?: string, type?: string, parentType?: string) => {
+    const cleanType = type?.replace(/[[\]!]/g, '').trim();
+    const cleanParent = parentType?.replace(/[[\]!]/g, '').trim();
+    if (field && cleanParent) {
+      setDocsTarget({ kind: 'field', parentTypeName: cleanParent, fieldName: field });
+      setDocsTargetNonce((n) => n + 1);
+      setShowDocs(true);
+    } else if (cleanType || cleanParent) {
+      setDocsTarget({ kind: 'type', typeName: cleanType || cleanParent! });
+      setDocsTargetNonce((n) => n + 1);
+      setShowDocs(true);
+    }
+  };
 
   const handleFormatQuery = () => {
     try {
@@ -170,10 +250,65 @@ export function GraphQLEditor() {
   };
 
   const handleFetchSchema = async () => {
+    if (!endpointKey || schemaEntry?.loading) return;
     const schema = await fetchSchemaForTab(tab);
     if (schema) {
       setShowDocs(true);
     }
+  };
+  triggerFetchSchemaRef.current = () => {
+    void handleFetchSchema();
+  };
+
+  const handleAutoFix = () => {
+    if (!schemaEntry?.schema) return;
+    const prevQuery = draft.graphql.query;
+    const prevVars = draft.graphql.variables;
+    const targetTabId = tab.id;
+
+    const result = autoFixGraphQLDocument(schemaEntry.schema, prevQuery, prevVars);
+    if (!result.changed) return;
+
+    updateDraft(targetTabId, (prev) => ({
+      ...prev,
+      graphql: {
+        ...prev.graphql,
+        query: result.query,
+        variables: result.variables,
+      },
+    }));
+
+    const summaryPreview = result.summary.slice(0, 3).join('; ');
+    const description =
+      result.summary.length > 3
+        ? `${summaryPreview}; +${result.summary.length - 3} more`
+        : summaryPreview;
+
+    const pushToast = result.remainingIssues.length === 0 ? notify.success : notify.info;
+    pushToast(
+      result.remainingIssues.length === 0
+        ? 'GraphQL query auto-fixed'
+        : `Applied ${result.summary.length} auto-fix${result.summary.length === 1 ? '' : 'es'}`,
+      {
+        description,
+        actions: [
+          {
+            label: 'Undo',
+            variant: 'secondary',
+            onClick: () => {
+              updateDraft(targetTabId, (prev) => ({
+                ...prev,
+                graphql: {
+                  ...prev.graphql,
+                  query: prevQuery,
+                  variables: prevVars,
+                },
+              }));
+            },
+          },
+        ],
+      },
+    );
   };
 
   const handleInsertOperation = (
@@ -220,13 +355,13 @@ export function GraphQLEditor() {
                   )
                 }
               >
-                <SelectTrigger className="h-6 w-44 text-[0.75rem]" aria-label="Operation">
+                <SelectTrigger className="h-6 w-48 text-[0.75rem]" aria-label="Operation">
                   <SelectValue placeholder="Operation" />
                 </SelectTrigger>
                 <SelectContent>
                   {namedOperations.map((op) => (
                     <SelectItem key={op.name!} value={op.name!}>
-                      <span className="font-mono-code">
+                      <span className="truncate whitespace-nowrap font-mono-code">
                         {op.operation} {op.name}
                       </span>
                     </SelectItem>
@@ -253,7 +388,7 @@ export function GraphQLEditor() {
               <Badge variant="success">Schema Loaded</Badge>
             )}
 
-            <ActionTooltip label="Fetch / Refresh GraphQL Schema">
+            <ActionTooltip label="Fetch / Refresh GraphQL Schema" actionId="fetchGraphQLSchema">
               <Button
                 size="xs"
                 variant="secondary"
@@ -269,7 +404,7 @@ export function GraphQLEditor() {
               </Button>
             </ActionTooltip>
 
-            <ActionTooltip label="Toggle Schema Docs">
+            <ActionTooltip label="Toggle Schema Docs" actionId="toggleSchemaDocs">
               <Button
                 size="xs"
                 variant={showDocs ? 'default' : 'secondary'}
@@ -282,6 +417,54 @@ export function GraphQLEditor() {
           </div>
         </div>
 
+        {/* Schema Validation / Auto Fix Banner */}
+        {validationReport && !validationReport.valid && (
+          <div
+            role="status"
+            className="flex flex-col gap-1.5 rounded-md border border-[#D97706]/35 bg-[#D97706]/10 px-2.5 py-1.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[#B45309] dark:text-[#FBBF24]">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="font-medium tabular-nums">
+                  {validationReport.issues.length} schema issue
+                  {validationReport.issues.length === 1 ? '' : 's'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowIssuesDetail((v) => !v)}
+                  className="cursor-pointer underline opacity-85 hover:opacity-100"
+                >
+                  {showIssuesDetail ? 'Hide details' : 'Details'}
+                </button>
+              </div>
+
+              {validationReport.canAutoFix && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  onClick={handleAutoFix}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>Auto Fix</span>
+                </Button>
+              )}
+            </div>
+
+            {showIssuesDetail && (
+              <ul className="flex flex-col gap-0.5 border-t border-[#D97706]/25 pt-1 font-mono-code text-[0.75rem] text-[var(--text-primary)]">
+                {validationReport.issues.map((issue, idx) => (
+                  <li key={`${idx}-${issue.message}`}>
+                    {issue.line ? `L${issue.line}: ` : ''}
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {/* Query Editor */}
         <div className="min-h-[120px] flex-1">
           <CodeEditor
@@ -289,13 +472,7 @@ export function GraphQLEditor() {
             value={draft.graphql.query}
             language="graphql"
             graphqlSchema={schemaEntry?.schema}
-            onShowInDocs={(_field, type, parentType) => {
-              const target = type || parentType;
-              if (target) {
-                setDocsFocusType(target);
-                setShowDocs(true);
-              }
-            }}
+            onShowInDocs={openDocsAt}
             onChange={(query) =>
               updateDraft(tab.id, (prev) => ({
                 ...prev,
@@ -365,6 +542,12 @@ export function GraphQLEditor() {
                 key={`gql-vars-${tab.id}`}
                 value={draft.graphql.variables}
                 language="json"
+                graphqlVariablesContext={{
+                  schema: schemaEntry?.schema,
+                  query: draft.graphql.query,
+                  operationName: draft.graphql.operationName,
+                }}
+                onShowInDocs={openDocsAt}
                 onChange={(variables) =>
                   updateDraft(tab.id, (prev) => ({
                     ...prev,
@@ -395,7 +578,9 @@ export function GraphQLEditor() {
           </div>
           <SchemaDocsPanel
             schema={schemaEntry?.schema}
-            initialTypeName={docsFocusType}
+            initialTarget={docsTarget}
+            targetNonce={docsTargetNonce}
+            activeOperation={activeOperation}
             width={docsWidth}
             onInsertOperation={handleInsertOperation}
             onClose={() => setShowDocs(false)}

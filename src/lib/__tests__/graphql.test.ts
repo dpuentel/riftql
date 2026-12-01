@@ -8,6 +8,7 @@ import {
   buildSchemaFromIntrospection,
   collectDescendantFolderIds,
   discoverSchemaOperations,
+  extractActiveOperationContext,
   extractCoveredRootFields,
   extractOperations,
   extractSchemaSummary,
@@ -206,5 +207,19 @@ describe('GraphQL utilities', () => {
       { id: 'f3', collectionId: 'col-2', name: 'Other', auth: { type: 'inherit' }, sortOrder: 0, createdAt: '', updatedAt: '' },
     ];
     expect(Array.from(collectDescendantFolderIds(folders, 'col-1', 'f1')).sort()).toEqual(['f1', 'f2']);
+
+    const ctx = extractActiveOperationContext(
+      `
+        fragment F on Mutation { renameUser(id: "1", name: "Ana") { id } }
+        query Q { users { id } }
+        mutation RenameActive { ...F }
+      `,
+      'RenameActive',
+    );
+    expect(ctx).toEqual({
+      operationKind: 'mutation',
+      operationName: 'RenameActive',
+      rootFields: ['renameUser'],
+    });
   });
 });

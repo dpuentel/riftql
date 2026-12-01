@@ -32,6 +32,11 @@ import {
 import { tags } from '@lezer/highlight';
 import { graphql as cm6Graphql, updateSchema } from 'cm6-graphql';
 import type { GraphQLSchema } from 'graphql';
+import {
+  createGraphQLHoverExtension,
+  createGraphQLVariablesHoverExtension,
+  type GraphQLVariablesHoverContext,
+} from '@/lib/graphql-hover';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/useSettingsStore';
 
@@ -116,6 +121,11 @@ function buildRiftTheme(isDark: boolean): Extension {
           borderRadius: '6px',
           boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
         },
+        '.cm-tooltip-hover': {
+          backgroundColor: 'var(--bg-surface)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: '6px',
+        },
         '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
           backgroundColor: 'var(--accent-muted)',
           color: 'var(--text-primary)',
@@ -154,6 +164,7 @@ export interface CodeEditorProps {
   lightweight?: boolean;
   placeholder?: string;
   graphqlSchema?: GraphQLSchema;
+  graphqlVariablesContext?: GraphQLVariablesHoverContext;
   onShowInDocs?: (field?: string, type?: string, parentType?: string) => void;
   className?: string;
   ariaLabel?: string;
@@ -167,6 +178,7 @@ export function CodeEditor({
   lightweight = false,
   placeholder,
   graphqlSchema,
+  graphqlVariablesContext,
   onShowInDocs,
   className,
   ariaLabel = 'Code editor',
@@ -178,9 +190,11 @@ export function CodeEditor({
   const viewRef = React.useRef<EditorView | null>(null);
   const onChangeRef = React.useRef(onChange);
   const onShowInDocsRef = React.useRef(onShowInDocs);
+  const graphqlVariablesContextRef = React.useRef(graphqlVariablesContext);
 
   onChangeRef.current = onChange;
   onShowInDocsRef.current = onShowInDocs;
+  graphqlVariablesContextRef.current = graphqlVariablesContext;
 
   const themeCompRef = React.useRef(new Compartment());
   const langCompRef = React.useRef(new Compartment());
@@ -191,19 +205,29 @@ export function CodeEditor({
     (lang: CodeEditorLanguage, schema?: GraphQLSchema, isLightweight?: boolean): Extension => {
       if (isLightweight) return [];
       switch (lang) {
-        case 'json':
-          return readOnly ? [json()] : [json(), linter(jsonParseLinter())];
+        case 'json': {
+          const varsHover = createGraphQLVariablesHoverExtension(
+            () => graphqlVariablesContextRef.current ?? { query: '' },
+            (target) => onShowInDocsRef.current?.(target.field, target.type, target.parentType),
+          );
+          return readOnly ? [json(), varsHover] : [json(), linter(jsonParseLinter()), varsHover];
+        }
         case 'xml':
           return [xml()];
         case 'html':
           return [html()];
         case 'graphql':
-          return cm6Graphql(schema, {
-            showErrorOnInvalidSchema: false,
-            onShowInDocs: (field, type, parentType) => {
-              onShowInDocsRef.current?.(field, type, parentType);
-            },
-          });
+          return [
+            cm6Graphql(schema, {
+              showErrorOnInvalidSchema: false,
+              onShowInDocs: (field, type, parentType) => {
+                onShowInDocsRef.current?.(field, type, parentType);
+              },
+            }),
+            createGraphQLHoverExtension((target) => {
+              onShowInDocsRef.current?.(target.field, target.type, target.parentType);
+            }),
+          ];
         default:
           return [];
       }

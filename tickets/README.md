@@ -29,7 +29,7 @@ Track MVP execution and post-MVP backlog items. Every ticket maps to atomic Git 
 
 ---
 
-## Backlog v2 (`T-101` – `T-104`)
+## Backlog v2 (`T-101` – `T-105`)
 
 | ID | Title | Area | Status |
 | --- | --- | --- | --- |
@@ -37,3 +37,4 @@ Track MVP execution and post-MVP backlog items. Every ticket maps to atomic Git 
 | [T-102](./T-102-backlog-postman-openapi-import.md) | Altair GraphQL, Postman v2.1, Insomnia & OpenAPI 3.x / Swagger importers | Importers / v2 | `DONE` |
 | [T-103](./T-103-backlog-js-scripting-runtime.md) | Sandboxed JavaScript pre-request & post-response test assertions runtime | Scripting / v2 | `BACKLOG` |
 | [T-104](./T-104-backlog-graphql-subscriptions-mtls.md) | GraphQL WebSocket/SSE subscriptions & custom mTLS client certificates | Protocol / v2 | `BACKLOG` |
+| [T-105](./T-105-ux-polish-and-graphql-dx.md) | UI/Keyboard polish, GraphQL hover docs, query auto-fix & Auto-Discover folder picker | UI / GraphQL DX | `DONE` |

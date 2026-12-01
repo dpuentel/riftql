@@ -1,14 +1,21 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { buildSchema } from 'graphql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TabBar } from '@/components/layout/TabBar';
 import { RequestPane } from '@/components/request/RequestPane';
+import { Toaster } from '@/components/ui/Toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts';
+import { dispatchGraphQLAction } from '@/lib/graphql-actions';
+import { INTROSPECTION_QUERY } from '@/lib/graphql';
+import { setTauriBridgeAdapter } from '@/lib/tauri';
+import { notify } from '@/store/useNotificationStore';
 import { useSchemaStore } from '@/store/useSchemaStore';
+import { DEFAULT_SETTINGS, useSettingsStore } from '@/store/useSettingsStore';
 import { createEmptyDraft, useTabsStore } from '@/store/useTabsStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { graphqlSync } from 'graphql';
 
 describe('RequestPane and TabBar', () => {
   beforeEach(() => {
@@ -80,9 +87,89 @@ describe('RequestPane and TabBar', () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByRole('button', { name: /fetch schema/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /docs/i })).toBeInTheDocument();
+    const fetchBtn = screen.getByRole('button', { name: /fetch schema/i });
+    const docsBtn = screen.getByRole('button', { name: /docs/i });
+    expect(fetchBtn).toBeInTheDocument();
+    expect(docsBtn).toBeInTheDocument();
+    expect(fetchBtn.getAttribute('title')).toBeNull();
+    expect(docsBtn.getAttribute('title')).toBeNull();
     expect(screen.getByLabelText('Operation')).toBeInTheDocument();
+  });
+
+  it('triggers GraphQL Schema Docs and Fetch Schema shortcuts via GraphQL action bus', async () => {
+    const schema = buildSchema(`
+      type Query {
+        ping: String!
+      }
+    `);
+    const intro = graphqlSync({ schema, source: INTROSPECTION_QUERY });
+    setTauriBridgeAdapter({
+      invoke: async <T,>(cmd: string) => {
+        if (cmd === 'send_http_request_cmd') {
+          return {
+            responseId: 'resp-1',
+            status: 200,
+            statusText: 'OK',
+            durationMs: 5,
+            sizeBytes: 512,
+            finalUrl: 'https://api.test/graphql',
+            redirectCount: 0,
+            headers: [],
+            cookies: [],
+            bodyKind: 'text',
+            bodyText: JSON.stringify(intro),
+            truncated: false,
+          } as T;
+        }
+        throw new Error(`Tauri runtime unavailable for command "${cmd}"`);
+      },
+      openFile: vi.fn(async () => null),
+      saveFile: vi.fn(async () => null),
+    });
+
+    function ShortcutHarness() {
+      useGlobalShortcuts({
+        toggleSchemaDocs: () => dispatchGraphQLAction('toggleDocs'),
+        fetchGraphQLSchema: () => dispatchGraphQLAction('fetchSchema'),
+      });
+      return (
+        <TooltipProvider>
+          <RequestPane />
+        </TooltipProvider>
+      );
+    }
+
+    useSchemaStore.setState({ byEndpoint: {} });
+    useTabsStore.setState({
+      tabs: [
+        {
+          id: 'tab-gql-shortcut',
+          title: 'GQL Shortcut',
+          isDirty: false,
+          draft: {
+            ...createEmptyDraft('graphql'),
+            url: 'https://api.test/graphql',
+            graphql: { query: 'query Ping { ping }', variables: '{}' },
+          },
+          isLoading: false,
+        },
+      ],
+      activeTabId: 'tab-gql-shortcut',
+    });
+
+    render(<ShortcutHarness />);
+
+    expect(screen.queryByRole('complementary', { name: 'Schema Docs' })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'D', ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole('complementary', { name: 'Schema Docs' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'D', ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole('complementary', { name: 'Schema Docs' })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'R', ctrlKey: true, shiftKey: true });
+    expect(await screen.findByText('Schema Loaded')).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Schema Docs' })).toBeInTheDocument();
+    setTauriBridgeAdapter(null);
   });
 
   it('renames unsaved and saved requests inline from RequestPane header', async () => {
@@ -358,5 +445,99 @@ describe('RequestPane and TabBar', () => {
     expect(useTabsStore.getState().tabs[1]?.draft.graphql.variables).toBe(
       '{\n  "id": "42",\n  "active": true\n}',
     );
+  });
+
+  it('silently validates GraphQL queries against schema on open and applies undoable Auto Fix', async () => {
+    const user = userEvent.setup();
+    notify.clear();
+    useSchemaStore.setState({ byEndpoint: {} });
+    useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, autoValidateGraphqlOnOpen: true } });
+
+    const backendSchema = buildSchema(`
+      type Account {
+        id: ID!
+        email: String!
+      }
+      type Query {
+        account(id: ID!, tenantId: ID!): Account
+      }
+    `);
+    const intro = graphqlSync({ schema: backendSchema, source: INTROSPECTION_QUERY });
+    let introspectCalls = 0;
+
+    setTauriBridgeAdapter({
+      invoke: async <T,>(cmd: string) => {
+        if (cmd === 'send_http_request_cmd') {
+          introspectCalls += 1;
+          return {
+            responseId: 'resp-intro',
+            status: 200,
+            statusText: 'OK',
+            durationMs: 4,
+            sizeBytes: 512,
+            finalUrl: 'https://auto-fix.test/graphql',
+            redirectCount: 0,
+            headers: [],
+            cookies: [],
+            bodyKind: 'text',
+            bodyText: JSON.stringify(intro),
+            truncated: false,
+          } as T;
+        }
+        throw new Error(`Tauri runtime unavailable for command "${cmd}"`);
+      },
+      openFile: vi.fn(async () => null),
+      saveFile: vi.fn(async () => null),
+    });
+
+    const originalBrokenQuery = 'query GetAcc($id: Int!) { account(id: $id) { id emial } }';
+    useTabsStore.setState({
+      tabs: [
+        {
+          id: 'tab-autofix',
+          title: 'Account',
+          isDirty: false,
+          draft: {
+            ...createEmptyDraft('graphql'),
+            url: 'https://auto-fix.test/graphql',
+            graphql: {
+              query: originalBrokenQuery,
+              variables: '{"id":"1"}',
+              operationName: 'GetAcc',
+            },
+          },
+          isLoading: false,
+        },
+      ],
+      activeTabId: 'tab-autofix',
+    });
+
+    render(
+      <TooltipProvider>
+        <RequestPane />
+        <Toaster />
+      </TooltipProvider>,
+    );
+
+    const autoFixBtn = await screen.findByRole('button', { name: /auto fix/i });
+    expect(introspectCalls).toBe(1);
+    expect(screen.getByText(/schema issue/i)).toBeInTheDocument();
+
+    await user.click(autoFixBtn);
+
+    const fixedGql = useTabsStore.getState().tabs[0]?.draft.graphql;
+    expect(fixedGql?.query).toContain('$id: ID!');
+    expect(fixedGql?.query).toContain('$tenantId: ID!');
+    expect(fixedGql?.query).toContain('email');
+    expect(JSON.parse(fixedGql?.variables ?? '{}')).toEqual({ id: '1', tenantId: '' });
+    expect(screen.queryByRole('button', { name: /auto fix/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(useTabsStore.getState().tabs[0]?.draft.graphql.query).toBe(originalBrokenQuery);
+
+    setTauriBridgeAdapter(null);
+    act(() => {
+      notify.clear();
+    });
   });
 });

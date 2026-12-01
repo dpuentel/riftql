@@ -57,8 +57,15 @@ export interface GraphQLOperationItem {
 export interface SchemaArgDoc {
   name: string;
   type: string;
+  namedType: string;
   defaultValue?: string;
   description?: string;
+}
+
+export interface ActiveGraphQLOperationContext {
+  operationKind: GraphQLRootOperationKind;
+  operationName?: string;
+  rootFields: string[];
 }
 
 export interface SchemaFieldDoc {
@@ -144,7 +151,7 @@ export function formatVariablesJson(raw: string): string {
   return JSON.stringify(JSON.parse(raw), null, 2);
 }
 
-function formatDefaultInput(def?: GraphQLDefaultInput): string | undefined {
+export function formatDefaultInput(def?: GraphQLDefaultInput): string | undefined {
   if (!def) return undefined;
   if ('literal' in def && def.literal) {
     return print(def.literal);
@@ -174,6 +181,7 @@ export function extractSchemaSummary(schema: GraphQLSchema): SchemaSummary {
         args: f.args.map((a) => ({
           name: a.name,
           type: a.type.toString(),
+          namedType: getNamedType(a.type).name,
           defaultValue: formatDefaultInput(a.default),
           description: a.description ?? undefined,
         })),
@@ -264,7 +272,7 @@ function toOperationName(fieldName: string): string {
     .join('');
 }
 
-function buildDefaultValueForInputType(
+export function buildDefaultValueForInputType(
   inputType: GraphQLInputType,
   visited = new Set<string>(),
 ): unknown {
@@ -326,7 +334,7 @@ function buildLeafSelectionSet(
   return `{ ${leaves.join(' ')} }`;
 }
 
-function buildSelectionSet(
+export function buildSelectionSet(
   outputType: GraphQLOutputType,
   schema: GraphQLSchema,
   depth: number,
@@ -540,6 +548,45 @@ function collectSelectionRootFields(
       const nextVisited = new Set(visitedFragments).add(fragName);
       collectSelectionRootFields(frag.selectionSet, fragments, nextVisited, out);
     }
+  }
+}
+
+/**
+ * Resolves the currently active operation (matching `operationName` or the first operation
+ * in the document) together with its invoked root fields.
+ */
+export function extractActiveOperationContext(
+  querySource: string,
+  operationName?: string,
+): ActiveGraphQLOperationContext | null {
+  if (!querySource.trim()) return null;
+  try {
+    const doc = parse(querySource);
+    const fragments = new Map<string, FragmentDefinitionNode>();
+    const operations: OperationDefinitionNode[] = [];
+    for (const def of doc.definitions) {
+      if (def.kind === Kind.FRAGMENT_DEFINITION) {
+        fragments.set(def.name.value, def);
+      } else if (def.kind === Kind.OPERATION_DEFINITION) {
+        operations.push(def);
+      }
+    }
+    if (operations.length === 0) return null;
+
+    const targetOp =
+      (operationName
+        ? operations.find((op) => op.name?.value === operationName)
+        : undefined) ?? operations[0];
+
+    const rootFieldsSet = new Set<string>();
+    collectSelectionRootFields(targetOp.selectionSet, fragments, new Set(), rootFieldsSet);
+    return {
+      operationKind: targetOp.operation,
+      operationName: targetOp.name?.value,
+      rootFields: Array.from(rootFieldsSet),
+    };
+  } catch {
+    return null;
   }
 }
 

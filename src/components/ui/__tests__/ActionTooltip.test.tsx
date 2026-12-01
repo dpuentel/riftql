@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ActionTooltip } from '@/components/ui/action-tooltip';
 import { Button } from '@/components/ui/button';
@@ -14,9 +15,11 @@ describe('ActionTooltip', () => {
     });
   });
 
-  it('sets native title with live shortcut and updates dynamically when customized', async () => {
+  it('renders a single Radix tooltip with live shortcut without injecting native title overlap', async () => {
+    const user = userEvent.setup();
+
     render(
-      <TooltipProvider>
+      <TooltipProvider delayDuration={0}>
         <ActionTooltip label="Send Request" actionId="sendRequest">
           <Button>Send</Button>
         </ActionTooltip>
@@ -24,12 +27,18 @@ describe('ActionTooltip', () => {
     );
 
     const btn = screen.getByRole('button', { name: 'Send' });
-    expect(btn.getAttribute('title')).toMatch(/^Send Request \((Ctrl\+Enter|⌘↵)\)$/);
+    expect(btn.getAttribute('title')).toBeNull();
+
+    await user.hover(btn);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Send Request');
+    expect(tooltip.textContent).toMatch(/Ctrl\+Enter|⌘↵/);
 
     await act(async () => {
       await useSettingsStore.getState().setShortcut('sendRequest', 'Mod+Shift+S');
     });
 
-    expect(btn.getAttribute('title')).toMatch(/^Send Request \((Ctrl\+Shift\+S|⌘⇧S)\)$/);
+    const updatedTooltip = await screen.findByRole('tooltip');
+    expect(updatedTooltip.textContent).toMatch(/Ctrl\+Shift\+S|⌘⇧S/);
   });
 });

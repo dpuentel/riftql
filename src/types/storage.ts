@@ -145,6 +145,7 @@ export interface AppSettings {
   uiFontSize: number;
   codeFontSize: number;
   autoCheckUpdates?: boolean;
+  autoValidateGraphqlOnOpen?: boolean;
 }
 
 export interface AppRuntimeInfo {

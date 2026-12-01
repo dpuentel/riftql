@@ -434,6 +434,8 @@ fn app_settings_deserializes_legacy_json_with_default_font_sizes() {
     let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy settings json");
     assert_eq!(parsed.ui_font_size, 16);
     assert_eq!(parsed.code_font_size, 13);
+    assert!(parsed.auto_check_updates);
+    assert!(parsed.auto_validate_graphql_on_open);
 }
 
 #[test]

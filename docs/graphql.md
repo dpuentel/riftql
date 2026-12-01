@@ -6,7 +6,8 @@ Switching a tab's method/protocol selector to **`GQL`** (or opening any saved Gr
 
 ## Query & Variables Editor
 
-- **Schema-aware authoring:** When a schema has been fetched for the endpoint, the Query editor provides field/argument autocomplete, inline type linting, and hover diagnostics.
+- **Schema-aware authoring & parameter hover docs:** When a schema has been fetched for the endpoint, the Query editor provides field/argument autocomplete, inline type linting, and rich hover tooltips on parameters, inline input object fields, variables, enum values, directives, and output fields (plus JSON key hover documentation inside the **Variables (JSON)** panel), with a direct **View in Docs** jump link.
+- **Silent validation on open & Auto Fix:** Opening a GraphQL tab silently validates the query against cached backend introspection (using a per-endpoint TTL cache, never executing operations; toggleable under **Settings → General → Auto-Validate GraphQL Queries on Open**). When schema drift is detected, an inline banner lists diagnostics and offers a deterministic **Auto Fix** button (for unknown/typo subfields, scalar/composite selection sets, argument mismatches, missing required args, variable type drift, and unused variables) with 1-click **Undo**.
 - **Multi-operation support:** If your document contains multiple named operations (`query ...`, `mutation ...`, `subscription ...`), pick which operation to execute from the **Operation** selector.
 - **Query formatting:** Press `Ctrl/Cmd+Shift+F` (or click **Format**) to format your GraphQL query AST cleanly.
 - **JSON Variables editor & formatter:**
@@ -19,9 +20,10 @@ Switching a tab's method/protocol selector to **`GQL`** (or opening any saved Gr
 
 ## Introspection & Schema Docs Explorer
 
-1. Click **Fetch Schema** in a GraphQL tab. RiftQL sends the standard introspection query (`IntrospectionQuery`) using the request's effective URL, inherited Auth, active Environment variables, headers, cookies, and SSL/timeout settings.
-2. Loaded schemas are cached per resolved endpoint in memory (`useSchemaStore`) so switching tabs or opening docs is instant.
-3. Click **Docs** to toggle **Schema Docs**:
+1. Click **Fetch Schema** (or press `Ctrl/Cmd+Shift+R`) in a GraphQL tab. RiftQL sends the standard introspection query (`IntrospectionQuery`) using the request's effective URL, inherited Auth, active Environment variables, headers, cookies, and SSL/timeout settings.
+2. Loaded schemas are cached per resolved endpoint in memory (`useSchemaStore`) with TTL & concurrent-request deduplication so switching tabs or opening docs is instant.
+3. Click **Docs** (or press `Ctrl/Cmd+Shift+D`) to toggle **Schema Docs**:
+   - Jump straight to the active operation's documentation via the **Current:** operation bar (or `Ctrl/Cmd+Click` / **View in Docs** on a token in the editor) to inspect field arguments, descriptions, defaults, clickable input types, and return types.
    - Browse root **`Query`**, **`Mutation`**, and **`Subscription`** types, plus object/input/interface/union/enum/scalar definitions.
    - Drill into field return types and arguments with clickable breadcrumb navigation (`Query → users → User`).
    - Search across all type names and field names simultaneously.
@@ -47,7 +49,7 @@ Whenever a **Collection** or **Folder** has an effective **Base URL** assigned (
 3. **Preview, Filter & Depth Control:**
    - Search operations by name or description.
    - Toggle **Queries**, **Mutations**, and **Hide existing**; choose selection-set nesting depth (`1`, `2`, or `3`; default `2`); or click **Select All New** / **Clear**.
-4. **Clean generation into `AUTO-DISCOVERED`:**
-   - Creates (or reuses) a direct subfolder named **`AUTO-DISCOVERED`** inside the scanned collection/folder.
-   - Appends the selected operations as GraphQL requests with `auth: { type: 'inherit' }` and relative/empty `url` (or your specified subpath) so they continue inheriting the container's Base URL and Auth.
-   - From there, drag and drop the generated requests into your domain folders (`Users`, `Billing`, etc.) at your own pace — subsequent scans will remember they are already covered.
+4. **Flexible destination folder (`Auto` / existing folder / Collection root):**
+   - By default (**`Auto (AUTO-DISCOVERED)`**), RiftQL creates or reuses a direct subfolder named **`AUTO-DISCOVERED`** inside the scanned collection/folder.
+   - Use the **Destination** dropdown to import directly into any existing folder inside the scanned scope (or Collection root when scanning a collection) without creating **`AUTO-DISCOVERED`**.
+   - Generated operations stay configured with `auth: { type: 'inherit' }` and relative/empty `url` (or your specified subpath) so they continue inheriting Base URL and Auth, and subsequent scans continue tracking coverage cleanly.

@@ -10,6 +10,8 @@ export type ShortcutActionId =
   | 'toggleLayout'
   | 'toggleTheme'
   | 'formatBody'
+  | 'fetchGraphQLSchema'
+  | 'toggleSchemaDocs'
   | 'openSettings'
   | 'openCodeSnippet'
   | 'importCurl'

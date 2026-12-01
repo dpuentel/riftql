@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   uiFontSize: 16,
   codeFontSize: 13,
   autoCheckUpdates: true,
+  autoValidateGraphqlOnOpen: true,
 };
 
 export function clampUiFontSize(value: number): number {

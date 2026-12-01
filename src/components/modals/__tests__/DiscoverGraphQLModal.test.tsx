@@ -153,4 +153,97 @@ describe('DiscoverGraphQLModal', () => {
     expect(generatedReqs[0].graphql.query).toContain('query User($id: ID!)');
     expect(onGenerated).toHaveBeenCalledWith(expect.stringContaining(AUTO_DISCOVERED_FOLDER_NAME));
   });
+
+  it('allows selecting an existing folder or collection root as destination without creating AUTO-DISCOVERED', async () => {
+    const user = userEvent.setup();
+    const onGenerated = vi.fn();
+    const onOpenChange = vi.fn();
+
+    if (!Element.prototype.hasPointerCapture) {
+      Element.prototype.hasPointerCapture = () => false;
+    }
+    if (!Element.prototype.setPointerCapture) {
+      Element.prototype.setPointerCapture = () => {};
+    }
+    if (!Element.prototype.releasePointerCapture) {
+      Element.prototype.releasePointerCapture = () => {};
+    }
+    if (!Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = () => {};
+    }
+
+    const { rerender } = render(
+      <DiscoverGraphQLModal
+        open
+        onOpenChange={onOpenChange}
+        collectionId="col-gql"
+        onGenerated={onGenerated}
+      />,
+    );
+
+    expect(await screen.findByText('2 new')).toBeInTheDocument();
+
+    const destTrigger = screen.getByRole('combobox', { name: 'Destination folder' });
+    await user.click(destTrigger);
+    await user.click(await screen.findByRole('option', { name: 'Users' }));
+
+    await user.click(screen.getByRole('button', { name: /generate selected \(2\)/i }));
+    await waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    const stateAfterFolder = useWorkspaceStore.getState();
+    expect(
+      stateAfterFolder.folders.some((f) => f.name === AUTO_DISCOVERED_FOLDER_NAME),
+    ).toBe(false);
+    expect(
+      stateAfterFolder.savedRequests.filter(
+        (r) => r.folderId === 'fld-users' && (r.name === 'user' || r.name === 'createUser'),
+      ),
+    ).toHaveLength(2);
+    expect(onGenerated).toHaveBeenCalledWith(
+      expect.stringContaining('"Identity Service / Users"'),
+    );
+
+    // Re-open on closed -> open to reset choice, then pick Collection root
+    onOpenChange.mockClear();
+    onGenerated.mockClear();
+    useWorkspaceStore.setState((s) => ({
+      ...s,
+      savedRequests: s.savedRequests.filter((r) => r.id === 'req-existing'),
+    }));
+
+    rerender(
+      <DiscoverGraphQLModal
+        open={false}
+        onOpenChange={onOpenChange}
+        collectionId="col-gql"
+        onGenerated={onGenerated}
+      />,
+    );
+    rerender(
+      <DiscoverGraphQLModal
+        open
+        onOpenChange={onOpenChange}
+        collectionId="col-gql"
+        onGenerated={onGenerated}
+      />,
+    );
+
+    expect(await screen.findByText('2 new')).toBeInTheDocument();
+    await user.click(screen.getByRole('combobox', { name: 'Destination folder' }));
+    await user.click(
+      await screen.findByRole('option', { name: 'Identity Service (Collection root)' }),
+    );
+    await user.click(screen.getByRole('button', { name: /generate selected \(2\)/i }));
+
+    await waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    const rootGenerated = useWorkspaceStore
+      .getState()
+      .savedRequests.filter((r) => !r.folderId);
+    expect(rootGenerated.map((r) => r.name)).toEqual(['user', 'createUser']);
+  });
 });

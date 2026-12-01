@@ -15,8 +15,8 @@ export interface ActionTooltipProps {
 }
 
 /**
- * Wraps an interactive element with both a Radix tooltip (hover/focus + Esc dismissible)
- * and a native `title` attribute containing the label and active shortcut.
+ * Wraps an interactive element with a Radix tooltip (hover/focus + Esc dismissible)
+ * displaying the label and active live shortcut (without native `title` overlap).
  */
 export function ActionTooltip({
   label,
@@ -32,15 +32,10 @@ export function ActionTooltip({
   );
 
   const resolvedShortcut = shortcut ?? resolveActionShortcut(actionId);
-  const fullTitle = resolvedShortcut ? `${label} (${resolvedShortcut})` : label;
-
-  const childWithTitle = React.cloneElement(children, {
-    title: fullTitle,
-  });
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{childWithTitle}</TooltipTrigger>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side={side}>
         <span>{label}</span>
         {resolvedShortcut && (

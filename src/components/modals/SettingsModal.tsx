@@ -947,6 +947,24 @@ export function SettingsModal({
                 </pre>
               </div>
             </div>
+
+            <label className="flex items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  Auto-Validate GraphQL Queries on Open
+                </div>
+                <div className="text-[0.75rem] text-[var(--text-secondary)]">
+                  Silently check opened GraphQL requests against cached backend introspection (never executes operations) and offer Auto Fix.
+                </div>
+              </div>
+              <Switch
+                aria-label="Auto-validate GraphQL queries on open"
+                checked={settings.autoValidateGraphqlOnOpen !== false}
+                onCheckedChange={(checked) =>
+                  void updateSettings({ autoValidateGraphqlOnOpen: checked })
+                }
+              />
+            </label>
           </TabsContent>
 
           {/* Network Tab */}

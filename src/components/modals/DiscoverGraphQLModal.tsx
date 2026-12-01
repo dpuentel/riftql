@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/select';
 import { resolveEffectiveAuth } from '@/lib/auth';
 import { combineBaseAndRequestUrl, resolveEffectiveBaseUrl } from '@/lib/base-url';
+import { buildIndentedFolders } from '@/lib/collections';
 import {
   AUTO_DISCOVERED_FOLDER_NAME,
   buildOperationFromField,
@@ -74,6 +75,7 @@ export function DiscoverGraphQLModal({
   const [includeMutations, setIncludeMutations] = React.useState(true);
   const [hideCovered, setHideCovered] = React.useState(false);
   const [maxDepth, setMaxDepth] = React.useState<number>(2);
+  const [targetFolderChoice, setTargetFolderChoice] = React.useState<string>('__auto__');
   const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(() => new Set());
   const [generating, setGenerating] = React.useState(false);
 
@@ -167,6 +169,7 @@ export function DiscoverGraphQLModal({
     setIncludeMutations(true);
     setHideCovered(false);
     setMaxDepth(2);
+    setTargetFolderChoice('__auto__');
     setSelectedKeys(new Set());
     setGenerating(false);
 
@@ -218,6 +221,33 @@ export function DiscoverGraphQLModal({
     setSelectedKeys(new Set());
   };
 
+  const destinationOptions = React.useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: '__auto__', label: `Auto (${AUTO_DISCOVERED_FOLDER_NAME})` },
+    ];
+    if (!collectionId) return opts;
+
+    if (!folderId) {
+      opts.push({
+        value: '__root__',
+        label: `${collection?.name ?? 'Collection'} (Collection root)`,
+      });
+      for (const item of buildIndentedFolders(folders, collectionId)) {
+        opts.push({ value: item.folder.id, label: item.label });
+      }
+      return opts;
+    }
+
+    opts.push({
+      value: folderId,
+      label: `${folder?.name ?? 'Current folder'} (this folder)`,
+    });
+    for (const item of buildIndentedFolders(folders, collectionId, folderId)) {
+      opts.push({ value: item.folder.id, label: `— ${item.label}` });
+    }
+    return opts;
+  }, [collectionId, folderId, collection?.name, folder?.name, folders]);
+
   const handleGenerate = async () => {
     if (!schema || !collectionId || selectedKeys.size === 0) return;
     setGenerating(true);
@@ -227,43 +257,70 @@ export function DiscoverGraphQLModal({
       const selectedOps = discoveredOps.filter((op) => selectedKeys.has(op.key));
       const ts = new Date().toISOString();
 
-      const existingAutoFolder = folders.find(
-        (f) =>
-          f.collectionId === collectionId &&
-          (f.parentId ?? undefined) === folderId &&
-          f.name.trim().toUpperCase() === AUTO_DISCOVERED_FOLDER_NAME,
-      );
+      let targetSubfolder: FolderRecord | undefined;
+      let targetFolderId: string | undefined;
+      let destinationLabel: string;
 
-      const maxFolderSort = folders
-        .filter(
+      if (targetFolderChoice === '__auto__') {
+        const existingAutoFolder = folders.find(
           (f) =>
-            f.collectionId === collectionId && (f.parentId ?? undefined) === folderId,
-        )
-        .reduce((max, f) => Math.max(max, f.sortOrder), -1);
+            f.collectionId === collectionId &&
+            (f.parentId ?? undefined) === folderId &&
+            f.name.trim().toUpperCase() === AUTO_DISCOVERED_FOLDER_NAME,
+        );
 
-      const targetSubfolder: FolderRecord | undefined = existingAutoFolder
-        ? undefined
-        : {
-            id: nanoid(),
-            collectionId,
-            ...(folderId ? { parentId: folderId } : {}),
-            name: AUTO_DISCOVERED_FOLDER_NAME,
-            baseUrl: '',
-            auth: { type: 'inherit' },
-            sortOrder: maxFolderSort + 1,
-            createdAt: ts,
-            updatedAt: ts,
-          };
+        const maxFolderSort = folders
+          .filter(
+            (f) =>
+              f.collectionId === collectionId && (f.parentId ?? undefined) === folderId,
+          )
+          .reduce((max, f) => Math.max(max, f.sortOrder), -1);
 
-      const targetFolderId = existingAutoFolder?.id ?? targetSubfolder!.id;
-      const startSortOrder = existingAutoFolder
-        ? savedRequests
-            .filter(
-              (r) =>
-                r.collectionId === collectionId && r.folderId === existingAutoFolder.id,
-            )
-            .reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1
-        : 0;
+        targetSubfolder = existingAutoFolder
+          ? undefined
+          : {
+              id: nanoid(),
+              collectionId,
+              ...(folderId ? { parentId: folderId } : {}),
+              name: AUTO_DISCOVERED_FOLDER_NAME,
+              baseUrl: '',
+              auth: { type: 'inherit' },
+              sortOrder: maxFolderSort + 1,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+
+        targetFolderId = existingAutoFolder?.id ?? targetSubfolder!.id;
+        const containerLabel = folder
+          ? `${collection?.name ?? ''} / ${folder.name}`
+          : collection?.name ?? 'Collection';
+        destinationLabel = `${containerLabel} / ${AUTO_DISCOVERED_FOLDER_NAME}`;
+      } else if (targetFolderChoice === '__root__') {
+        targetFolderId = undefined;
+        destinationLabel = `${collection?.name ?? 'Collection'}`;
+      } else {
+        const chosen = folders.find(
+          (f) => f.id === targetFolderChoice && f.collectionId === collectionId,
+        );
+        targetFolderId = chosen?.id ?? folderId;
+        const folderChain: string[] = [];
+        let curId = targetFolderId;
+        for (let i = 0; i < 8 && curId; i += 1) {
+          const item = folders.find((f) => f.id === curId);
+          if (!item) break;
+          folderChain.unshift(item.name);
+          curId = item.parentId;
+        }
+        destinationLabel = [collection?.name ?? 'Collection', ...folderChain].join(' / ');
+      }
+
+      const startSortOrder =
+        savedRequests
+          .filter(
+            (r) =>
+              r.collectionId === collectionId && (r.folderId ?? undefined) === targetFolderId,
+          )
+          .reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1;
 
       const relativeUrl = urlOverride.trim();
       const newRequests: SavedRequestRecord[] = selectedOps.map((op, idx) => {
@@ -273,7 +330,7 @@ export function DiscoverGraphQLModal({
         return {
           id: nanoid(),
           collectionId,
-          folderId: targetFolderId,
+          ...(targetFolderId ? { folderId: targetFolderId } : {}),
           name: op.fieldName,
           protocol: 'graphql',
           method: 'POST',
@@ -303,11 +360,8 @@ export function DiscoverGraphQLModal({
         environments: [],
       });
 
-      const containerLabel = folder
-        ? `${collection?.name ?? ''} / ${folder.name}`
-        : collection?.name ?? 'Collection';
       onGenerated?.(
-        `Generated ${newRequests.length} GraphQL request${newRequests.length === 1 ? '' : 's'} into "${containerLabel} / ${AUTO_DISCOVERED_FOLDER_NAME}".`,
+        `Generated ${newRequests.length} GraphQL request${newRequests.length === 1 ? '' : 's'} into "${destinationLabel}".`,
       );
       onOpenChange(false);
     } catch (err) {
@@ -348,7 +402,8 @@ export function DiscoverGraphQLModal({
             Introspects the GraphQL schema using this container&rsquo;s Base URL &amp; Auth and
             generates missing operations inside{' '}
             <code className="font-mono-code text-[var(--text-primary)]">
-              {AUTO_DISCOVERED_FOLDER_NAME}
+              {destinationOptions.find((o) => o.value === targetFolderChoice)?.label ??
+                AUTO_DISCOVERED_FOLDER_NAME}
             </code>
             .
           </DialogDescription>
@@ -398,6 +453,24 @@ export function DiscoverGraphQLModal({
                 )}
                 <span>{loading ? 'Scanning…' : 'Scan Schema'}</span>
               </Button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 text-[0.75rem] text-[var(--text-secondary)]">
+                Destination:
+              </span>
+              <Select value={targetFolderChoice} onValueChange={setTargetFolderChoice}>
+                <SelectTrigger aria-label="Destination folder" className="h-7 flex-1 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {destinationOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </div>
 

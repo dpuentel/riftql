@@ -6,9 +6,9 @@ RiftQL is built around dense, low-noise, keyboard-first workflows with persisten
 
 ## Command Palette (`Ctrl/Cmd+K`)
 
-Press `Ctrl+K` (`⌘K` on macOS) or click the Command icon in the header bar to:
-- Trigger quick actions (new REST/GraphQL tab, send/format request, import cURL, import collection/spec, copy snippet, toggle sidebar/split/theme, manage cookies/environments/settings).
-- Jump straight to any saved request across all collections and folders.
+Press `Ctrl+K` (`⌘K` on macOS) or click the Command icon in the header bar, type to filter across commands, collections/folders, and environments, and use `ArrowUp`/`ArrowDown` + `Enter` to select directly with the keyboard:
+- Trigger quick actions (new REST/GraphQL tab, send/format request, fetch GraphQL schema / toggle Schema Docs, import cURL, import collection/spec, copy snippet, toggle sidebar/split/theme, manage cookies/environments/settings).
+- Jump straight to any saved request across all collections and folders (with `Collection / Folder` disambiguation).
 - Switch the active Environment (or clear to **No Environment**).
 
 ---
@@ -23,6 +23,8 @@ Customize any shortcut in **Settings → Shortcuts** (with automatic conflict de
 | Cancel In-Flight Request | `Escape` | `Esc` |
 | Save Request | `Ctrl+S` | `⌘S` |
 | Format Request Body / Query | `Ctrl+Shift+F` | `⌘⇧F` |
+| Fetch / Refresh GraphQL Schema | `Ctrl+Shift+R` | `⌘⇧R` |
+| Toggle GraphQL Schema Docs | `Ctrl+Shift+D` | `⌘⇧D` |
 | Focus URL Bar | `Ctrl+L` | `⌘L` |
 | Copy as Code Snippet | `Ctrl+Shift+C` | `⌘⇧C` |
 | Import cURL | `Ctrl+I` | `⌘I` |

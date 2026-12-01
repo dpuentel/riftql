@@ -758,4 +758,18 @@ describe('SettingsModal', () => {
 
     expect(gitStatusCalls).toBe(1);
   });
+
+  it('toggles auto-validate GraphQL queries setting in General tab', async () => {
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <SettingsModal open onOpenChange={() => {}} initialTab="general" />
+      </TooltipProvider>,
+    );
+
+    const toggle = screen.getByRole('switch', { name: /auto-validate graphql queries on open/i });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await user.click(toggle);
+    expect(useSettingsStore.getState().settings.autoValidateGraphqlOnOpen).toBe(false);
+  });
 });

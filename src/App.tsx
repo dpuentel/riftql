@@ -12,6 +12,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts';
 import { isCurlCommand, parseCurlCommand } from '@/lib/curl-parser';
 import { formatGraphQL, formatVariablesJson } from '@/lib/graphql';
+import { dispatchGraphQLAction } from '@/lib/graphql-actions';
 import { hasNativeFileBridge, invokeCommand, listenEvent } from '@/lib/tauri';
 import { notify } from '@/store/useNotificationStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -454,6 +455,18 @@ export function App() {
       toggleLayout: () => void toggleLayout(),
       toggleTheme: () => void toggleTheme(),
       formatBody: handleFormatActiveBody,
+      fetchGraphQLSchema: () => {
+        const { tabs: currentTabs, activeTabId: currentId } = useTabsStore.getState();
+        if (currentTabs.find((t) => t.id === currentId)?.draft.protocol === 'graphql') {
+          dispatchGraphQLAction('fetchSchema');
+        }
+      },
+      toggleSchemaDocs: () => {
+        const { tabs: currentTabs, activeTabId: currentId } = useTabsStore.getState();
+        if (currentTabs.find((t) => t.id === currentId)?.draft.protocol === 'graphql') {
+          dispatchGraphQLAction('toggleDocs');
+        }
+      },
       openSettings: () => openSettings('general'),
       openCodeSnippet: () => setCodeSnippetOpen(true),
       importCurl: () => setImportCurlOpen(true),

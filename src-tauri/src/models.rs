@@ -375,6 +375,8 @@ pub struct AppSettings {
     pub code_font_size: u16,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_validate_graphql_on_open: bool,
 }
 
 impl Default for AppSettings {
@@ -392,6 +394,7 @@ impl Default for AppSettings {
             ui_font_size: default_ui_font_size(),
             code_font_size: default_code_font_size(),
             auto_check_updates: true,
+            auto_validate_graphql_on_open: true,
         }
     }
 }

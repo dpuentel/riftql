@@ -11,13 +11,21 @@ describe('SchemaDocsPanel', () => {
       ACTIVE
       ARCHIVED
     }
+    input AccountFilter {
+      status: Status = ACTIVE
+    }
     type Account {
       id: ID!
       email: String!
       status: Status!
     }
     type Query {
-      account(id: ID!): Account
+      account(
+        "Target account ID"
+        id: ID!
+        "Optional visibility filter"
+        filter: AccountFilter
+      ): Account
       health: Boolean!
     }
     type Mutation {
@@ -43,7 +51,51 @@ describe('SchemaDocsPanel', () => {
 
     expect(screen.getByText('email')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Root' }));
-    expect(screen.getByText('All Types (7)')).toBeInTheDocument();
+    expect(screen.getByText('All Types (8)')).toBeInTheDocument();
+  });
+
+  it('opens current operation docs with argument descriptions, clickable input types, and missing-field guard', async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <SchemaDocsPanel
+          schema={schema}
+          activeOperation={{
+            operationKind: 'query',
+            operationName: 'GetAccount',
+            rootFields: ['account'],
+          }}
+        />
+      </TooltipProvider>,
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Open docs for current operation account' }),
+    );
+    expect(screen.getByText('Target account ID')).toBeInTheDocument();
+    expect(screen.getByText('Optional visibility filter')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'AccountFilter' }));
+    expect(screen.getByText('INPUT')).toBeInTheDocument();
+
+    rerender(
+      <TooltipProvider>
+        <SchemaDocsPanel
+          schema={schema}
+          activeOperation={{
+            operationKind: 'query',
+            operationName: 'LegacyOp',
+            rootFields: ['deletedField'],
+          }}
+        />
+      </TooltipProvider>,
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Open docs for current operation deletedField' }),
+    );
+    expect(screen.getByText(/was not found on/i)).toBeInTheDocument();
   });
 
   it('filters types and fields via search input and allows adding root operations to editor', async () => {

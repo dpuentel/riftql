@@ -26,6 +26,18 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
     defaultCombo: 'Mod+Shift+F',
   },
   {
+    id: 'fetchGraphQLSchema',
+    label: 'Fetch / Refresh GraphQL Schema',
+    category: 'Request',
+    defaultCombo: 'Mod+Shift+R',
+  },
+  {
+    id: 'toggleSchemaDocs',
+    label: 'Toggle GraphQL Schema Docs',
+    category: 'Request',
+    defaultCombo: 'Mod+Shift+D',
+  },
+  {
     id: 'focusUrl',
     label: 'Focus URL Bar',
     category: 'Request',
