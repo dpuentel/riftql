@@ -171,7 +171,7 @@ jobs:
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
-          uploadUpdaterJson: false
+          includeUpdaterJson: false
           args: ${{ steps.build-args.outputs.args }}
 
       - name: Build Tauri bundle (manual dispatch)
