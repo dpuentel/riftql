@@ -148,12 +148,12 @@ export function updateCargoLockVersion(text, nextVersion) {
   return lines.join(eol);
 }
 
-function runCommand(cmd, args, { cwd, capture = false, shell = false } = {}) {
+function runCommand(cmd, args, { cwd, capture = false } = {}) {
   const result = spawnSync(cmd, args, {
     cwd,
     encoding: 'utf8',
     stdio: capture ? 'pipe' : 'inherit',
-    shell,
+    shell: false,
   });
 
   if (result.error) {
@@ -171,12 +171,37 @@ function runCommand(cmd, args, { cwd, capture = false, shell = false } = {}) {
   return capture ? result.stdout.trim() : '';
 }
 
+export function resolvePnpmInvocation(
+  args,
+  { platform = process.platform, env = process.env, execPath = process.execPath } = {},
+) {
+  const npmExecPath = env?.npm_execpath?.trim();
+  if (npmExecPath) {
+    if (/\.(?:cjs|mjs|js)$/i.test(npmExecPath)) {
+      return { cmd: execPath, args: [npmExecPath, ...args] };
+    }
+    if (platform === 'win32') {
+      if (/\.exe$/i.test(npmExecPath)) {
+        return { cmd: npmExecPath, args: [...args] };
+      }
+    } else if (!/\.(?:cmd|bat)$/i.test(npmExecPath)) {
+      return { cmd: npmExecPath, args: [...args] };
+    }
+  }
+
+  if (platform === 'win32') {
+    return {
+      cmd: env?.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', 'pnpm.cmd', ...args],
+    };
+  }
+
+  return { cmd: 'pnpm', args: [...args] };
+}
+
 function runPnpm(args, rootDir) {
-  const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-  return runCommand(pnpmBin, args, {
-    cwd: rootDir,
-    shell: process.platform === 'win32',
-  });
+  const { cmd, args: resolvedArgs } = resolvePnpmInvocation(args);
+  return runCommand(cmd, resolvedArgs, { cwd: rootDir });
 }
 
 function printHelp(currentVersion) {

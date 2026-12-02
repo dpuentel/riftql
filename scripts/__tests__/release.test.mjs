@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeNextVersion,
   parseArgs,
+  resolvePnpmInvocation,
   updateCargoLockVersion,
   updateCargoTomlVersion,
   updateJsonVersion,
@@ -79,5 +80,51 @@ dependencies = [
     const next = updateCargoLockVersion(raw, '0.2.1');
     expect(next).toContain('name = "other-pkg"\nversion = "0.2.0"');
     expect(next).toContain('name = "riftql"\nversion = "0.2.1"');
+  });
+
+  it('resolves pnpm invocations without shell:true to avoid Node DEP0190', () => {
+    expect(
+      resolvePnpmInvocation(['typecheck'], {
+        platform: 'win32',
+        env: { npm_execpath: 'C:\\tools\\pnpm\\pnpm.exe' },
+        execPath: 'C:\\nodejs\\node.exe',
+      }),
+    ).toEqual({
+      cmd: 'C:\\tools\\pnpm\\pnpm.exe',
+      args: ['typecheck'],
+    });
+
+    expect(
+      resolvePnpmInvocation(['test'], {
+        platform: 'win32',
+        env: { npm_execpath: 'C:\\tools\\pnpm\\bin\\pnpm.cjs' },
+        execPath: 'C:\\nodejs\\node.exe',
+      }),
+    ).toEqual({
+      cmd: 'C:\\nodejs\\node.exe',
+      args: ['C:\\tools\\pnpm\\bin\\pnpm.cjs', 'test'],
+    });
+
+    expect(
+      resolvePnpmInvocation(['typecheck'], {
+        platform: 'win32',
+        env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe', npm_execpath: 'pnpm.cmd' },
+        execPath: 'C:\\nodejs\\node.exe',
+      }),
+    ).toEqual({
+      cmd: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', 'pnpm.cmd', 'typecheck'],
+    });
+
+    expect(
+      resolvePnpmInvocation(['test'], {
+        platform: 'linux',
+        env: {},
+        execPath: '/usr/bin/node',
+      }),
+    ).toEqual({
+      cmd: 'pnpm',
+      args: ['test'],
+    });
   });
 });
