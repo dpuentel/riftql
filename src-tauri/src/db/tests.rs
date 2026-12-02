@@ -3,8 +3,8 @@ use tempfile::TempDir;
 
 use crate::db::collections::{
     delete_collection, list_collections, list_folders, list_saved_requests, move_folder,
-    move_saved_request, sort_saved_requests_alphabetically, upsert_collection, upsert_folder,
-    upsert_saved_request,
+    move_saved_request, reorder_saved_request, sort_saved_requests_alphabetically, upsert_collection,
+    upsert_folder, upsert_saved_request,
 };
 use crate::db::cookies::{
     clear_cookies_by_domain, delete_cookie, list_cookies, upsert_cookie, upsert_cookies_batch,
@@ -813,6 +813,170 @@ fn sort_saved_requests_alphabetically_orders_target_container_without_touching_o
             .map(|r| r.name.clone())
             .collect();
         assert_eq!(target_desc, vec!["zebra", "beta", "Alpha"]);
+
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn reorder_saved_request_supports_intra_folder_cross_folder_and_bounds() {
+    let db = Database::open_in_memory().unwrap();
+    db.with_conn(|conn| {
+        let col_a = upsert_collection(
+            conn,
+            None,
+            "Col A".into(),
+            "".into(),
+            None,
+            AuthConfig::None,
+            vec![],
+            None,
+        )?;
+        let col_b = upsert_collection(
+            conn,
+            None,
+            "Col B".into(),
+            "".into(),
+            None,
+            AuthConfig::None,
+            vec![],
+            None,
+        )?;
+        let folder_a = upsert_folder(
+            conn,
+            None,
+            col_a.id.clone(),
+            None,
+            "Folder A".into(),
+            None,
+            AuthConfig::Inherit,
+            None,
+        )?;
+        let folder_b = upsert_folder(
+            conn,
+            None,
+            col_b.id.clone(),
+            None,
+            "Folder B".into(),
+            None,
+            AuthConfig::Inherit,
+            None,
+        )?;
+
+        let r1 = upsert_saved_request(
+            conn,
+            None,
+            col_a.id.clone(),
+            Some(folder_a.id.clone()),
+            sample_draft("One", "https://api.test/1"),
+            Some(0),
+        )?;
+        let r2 = upsert_saved_request(
+            conn,
+            None,
+            col_a.id.clone(),
+            Some(folder_a.id.clone()),
+            sample_draft("Two", "https://api.test/2"),
+            Some(1),
+        )?;
+        let r3 = upsert_saved_request(
+            conn,
+            None,
+            col_a.id.clone(),
+            Some(folder_a.id.clone()),
+            sample_draft("Three", "https://api.test/3"),
+            Some(2),
+        )?;
+        let rb1 = upsert_saved_request(
+            conn,
+            None,
+            col_b.id.clone(),
+            Some(folder_b.id.clone()),
+            sample_draft("B1", "https://api.test/b1"),
+            Some(0),
+        )?;
+        let rb2 = upsert_saved_request(
+            conn,
+            None,
+            col_b.id.clone(),
+            Some(folder_b.id.clone()),
+            sample_draft("B2", "https://api.test/b2"),
+            Some(1),
+        )?;
+
+        // Intra-folder: move Three (last) to index 0
+        let res1 = reorder_saved_request(conn, &r3.id, &col_a.id, Some(&folder_a.id), 0)?;
+        let fa_names_1: Vec<String> = res1
+            .iter()
+            .filter(|r| r.folder_id.as_deref() == Some(folder_a.id.as_str()))
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(fa_names_1, vec!["Three", "One", "Two"]);
+
+        // Intra-folder: move Three (first) to clamped end (index 99)
+        let res2 = reorder_saved_request(conn, &r3.id, &col_a.id, Some(&folder_a.id), 99)?;
+        let fa_names_2: Vec<String> = res2
+            .iter()
+            .filter(|r| r.folder_id.as_deref() == Some(folder_a.id.as_str()))
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(fa_names_2, vec!["One", "Two", "Three"]);
+
+        // Intra-folder: middle-to-middle (One from 0 -> 1)
+        let res3 = reorder_saved_request(conn, &r1.id, &col_a.id, Some(&folder_a.id), 1)?;
+        let fa_names_3: Vec<String> = res3
+            .iter()
+            .filter(|r| r.folder_id.as_deref() == Some(folder_a.id.as_str()))
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(fa_names_3, vec!["Two", "One", "Three"]);
+
+        // Cross-folder: move One into Folder B at index 1 (between B1 and B2)
+        let res4 = reorder_saved_request(conn, &r1.id, &col_b.id, Some(&folder_b.id), 1)?;
+        let fb_names: Vec<(String, i64)> = res4
+            .iter()
+            .filter(|r| r.folder_id.as_deref() == Some(folder_b.id.as_str()))
+            .map(|r| (r.name.clone(), r.sort_order))
+            .collect();
+        assert_eq!(
+            fb_names,
+            vec![("B1".into(), 0), ("One".into(), 1), ("B2".into(), 2)]
+        );
+        // Verify source folder compacted cleanly (Two=0, Three=1)
+        let fa_compacted: Vec<(String, i64)> = res4
+            .iter()
+            .filter(|r| r.folder_id.as_deref() == Some(folder_a.id.as_str()))
+            .map(|r| (r.name.clone(), r.sort_order))
+            .collect();
+        assert_eq!(
+            fa_compacted,
+            vec![("Two".into(), 0), ("Three".into(), 1)]
+        );
+        assert_eq!(
+            res4.iter().find(|r| r.id == r2.id).unwrap().sort_order,
+            0
+        );
+        assert_eq!(
+            res4.iter().find(|r| r.id == rb1.id).unwrap().sort_order,
+            0
+        );
+        assert_eq!(
+            res4.iter().find(|r| r.id == rb2.id).unwrap().sort_order,
+            2
+        );
+
+        // Move into collection root (folder_id = None)
+        let res5 = reorder_saved_request(conn, &r1.id, &col_b.id, None, 0)?;
+        let moved_root = res5.iter().find(|r| r.id == r1.id).unwrap();
+        assert_eq!(moved_root.collection_id, col_b.id);
+        assert_eq!(moved_root.folder_id, None);
+        assert_eq!(moved_root.sort_order, 0);
+
+        // Error checks
+        assert!(reorder_saved_request(conn, "missing", &col_a.id, None, 0).is_err());
+        assert!(reorder_saved_request(conn, &r2.id, "missing-col", None, 0).is_err());
+        assert!(reorder_saved_request(conn, &r2.id, &col_a.id, Some(&folder_b.id), 0).is_err());
 
         Ok(())
     })

@@ -2,7 +2,8 @@ use tauri::State;
 
 use crate::db::collections::{
     delete_collection, delete_folder, delete_saved_request, move_folder, move_saved_request,
-    sort_saved_requests_alphabetically, upsert_collection, upsert_folder, upsert_saved_request,
+    reorder_saved_request, sort_saved_requests_alphabetically, upsert_collection, upsert_folder,
+    upsert_saved_request,
 };
 use crate::db::environments::{
     delete_environment, export_workspace, import_workspace, upsert_environment,
@@ -174,6 +175,28 @@ pub fn sort_saved_requests_cmd(
     })?;
     sync.on_workspace_mutated(&db);
     Ok(sorted)
+}
+
+#[tauri::command]
+pub fn reorder_saved_request_cmd(
+    db: State<Database>,
+    sync: State<GitSyncManager>,
+    id: String,
+    target_collection_id: String,
+    target_folder_id: Option<String>,
+    target_index: usize,
+) -> AppResult<Vec<SavedRequestRecord>> {
+    let reordered = db.with_conn(|conn| {
+        reorder_saved_request(
+            conn,
+            &id,
+            &target_collection_id,
+            target_folder_id.as_deref(),
+            target_index,
+        )
+    })?;
+    sync.on_workspace_mutated(&db);
+    Ok(reordered)
 }
 
 #[tauri::command]

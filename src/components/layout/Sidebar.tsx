@@ -60,7 +60,92 @@ export type DragPayload =
 
 export type DropTarget =
   | { kind: 'collection'; collectionId: string }
-  | { kind: 'folder'; collectionId: string; folderId: string };
+  | { kind: 'folder'; collectionId: string; folderId: string }
+  | {
+      kind: 'request-insert';
+      collectionId: string;
+      folderId?: string;
+      targetRequestId: string;
+      position: 'before' | 'after';
+    };
+
+export interface AutoScrollOptions {
+  edgeZonePx?: number;
+  minSpeedPxPerSec?: number;
+  maxSpeedPxPerSec?: number;
+}
+
+/**
+ * Computes vertical auto-scroll velocity (px/sec) when dragging near the top or bottom edge
+ * of a scrollable container, using a quadratic ramp for smooth progressive acceleration.
+ */
+export function computeDragAutoScrollSpeed(
+  pointerY: number,
+  containerTop: number,
+  containerBottom: number,
+  options: AutoScrollOptions = {},
+): number {
+  const height = containerBottom - containerTop;
+  if (height <= 0) return 0;
+
+  const edgeZonePx = options.edgeZonePx ?? 56;
+  const minSpeed = options.minSpeedPxPerSec ?? 80;
+  const maxSpeed = options.maxSpeedPxPerSec ?? 760;
+  const edgeZone = Math.min(edgeZonePx, height / 2);
+  if (edgeZone <= 0) return 0;
+
+  const distFromTop = pointerY - containerTop;
+  if (distFromTop < edgeZone) {
+    const t = Math.max(0, Math.min(1, (edgeZone - distFromTop) / edgeZone));
+    return -(minSpeed + (maxSpeed - minSpeed) * t * t);
+  }
+
+  const distFromBottom = containerBottom - pointerY;
+  if (distFromBottom < edgeZone) {
+    const t = Math.max(0, Math.min(1, (edgeZone - distFromBottom) / edgeZone));
+    return minSpeed + (maxSpeed - minSpeed) * t * t;
+  }
+
+  return 0;
+}
+
+function compareSavedRequestOrder(a: SavedRequestRecord, b: SavedRequestRecord): number {
+  return (
+    a.sortOrder - b.sortOrder ||
+    a.createdAt.localeCompare(b.createdAt) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/**
+ * Computes the destination `sortOrder` index for dropping `draggedRequestId` before or after
+ * `target.targetRequestId`, and reports whether dropping there would be a no-op.
+ */
+export function computeRequestInsertIndex(
+  draggedRequestId: string,
+  target: Extract<DropTarget, { kind: 'request-insert' }>,
+  savedRequests: SavedRequestRecord[],
+): { targetIndex: number; isNoOp: boolean } {
+  const targetFolderId = target.folderId ?? undefined;
+  const siblings = savedRequests
+    .filter(
+      (r) =>
+        r.collectionId === target.collectionId && (r.folderId ?? undefined) === targetFolderId,
+    )
+    .slice()
+    .sort(compareSavedRequestOrder);
+
+  const currentIndex = siblings.findIndex((r) => r.id === draggedRequestId);
+  const withoutDragged = siblings.filter((r) => r.id !== draggedRequestId);
+  const anchorIdx = withoutDragged.findIndex((r) => r.id === target.targetRequestId);
+  if (anchorIdx === -1) {
+    return { targetIndex: Math.max(0, currentIndex), isNoOp: true };
+  }
+
+  const targetIndex = target.position === 'before' ? anchorIdx : anchorIdx + 1;
+  const isNoOp = currentIndex !== -1 && targetIndex === currentIndex;
+  return { targetIndex, isNoOp };
+}
 
 export function canDropDraggedItem(
   dragged: DragPayload,
@@ -68,6 +153,13 @@ export function canDropDraggedItem(
   folders: FolderRecord[],
   savedRequests: SavedRequestRecord[],
 ): boolean {
+  if (target.kind === 'request-insert') {
+    if (dragged.kind !== 'request') return false;
+    const req = savedRequests.find((r) => r.id === dragged.id);
+    if (!req) return false;
+    return !computeRequestInsertIndex(dragged.id, target, savedRequests).isNoOp;
+  }
+
   if (dragged.kind === 'request') {
     const req = savedRequests.find((r) => r.id === dragged.id);
     if (!req) return false;
@@ -212,6 +304,11 @@ export function Sidebar({
   const hoverExpandTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestRowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const dragPointerYRef = React.useRef<number | null>(null);
+  const autoScrollRafRef = React.useRef<number | null>(null);
+  const autoScrollLastTsRef = React.useRef<number | null>(null);
+  const autoScrollRemainderRef = React.useRef<number>(0);
   const locateActiveRequestRef = React.useRef<() => void>(() => {});
   const onLocateHandledRef = React.useRef(onLocateHandled);
   onLocateHandledRef.current = onLocateHandled;
@@ -230,6 +327,7 @@ export function Sidebar({
   const upsertSavedRequest = useWorkspaceStore((s) => s.upsertSavedRequest);
   const renameSavedRequest = useWorkspaceStore((s) => s.renameSavedRequest);
   const moveSavedRequest = useWorkspaceStore((s) => s.moveSavedRequest);
+  const reorderSavedRequest = useWorkspaceStore((s) => s.reorderSavedRequest);
   const moveFolder = useWorkspaceStore((s) => s.moveFolder);
   const sortSavedRequests = useWorkspaceStore((s) => s.sortSavedRequests);
   const deleteSavedRequest = useWorkspaceStore((s) => s.deleteSavedRequest);
@@ -484,7 +582,83 @@ export function Sidebar({
     }
   };
 
-  React.useEffect(() => () => clearHoverExpand(), []);
+  const stopAutoScroll = React.useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+    autoScrollLastTsRef.current = null;
+    autoScrollRemainderRef.current = 0;
+  }, []);
+
+  const stepAutoScroll = React.useCallback(
+    (ts: number) => {
+      autoScrollRafRef.current = null;
+      const container = scrollContainerRef.current;
+      const pointerY = dragPointerYRef.current;
+      if (!draggedItemRef.current || !container || pointerY === null) {
+        stopAutoScroll();
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const speed = computeDragAutoScrollSpeed(pointerY, rect.top, rect.bottom);
+      if (speed === 0) {
+        stopAutoScroll();
+        return;
+      }
+
+      const prevTs = autoScrollLastTsRef.current;
+      const dtMs = prevTs === null ? 16 : Math.min(Math.max(ts - prevTs, 0), 50);
+      autoScrollLastTsRef.current = ts;
+
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (
+        maxScrollTop > 0 &&
+        !((speed < 0 && container.scrollTop <= 0) || (speed > 0 && container.scrollTop >= maxScrollTop))
+      ) {
+        const rawDelta = (speed * dtMs) / 1000 + autoScrollRemainderRef.current;
+        const intDelta = Math.trunc(rawDelta);
+        autoScrollRemainderRef.current = rawDelta - intDelta;
+        if (intDelta !== 0) {
+          container.scrollTop = Math.max(0, Math.min(maxScrollTop, container.scrollTop + intDelta));
+        }
+      } else {
+        autoScrollRemainderRef.current = 0;
+      }
+
+      autoScrollRafRef.current = window.requestAnimationFrame(stepAutoScroll);
+    },
+    [stopAutoScroll],
+  );
+
+  const updateDragAutoScroll = React.useCallback(
+    (clientY: number) => {
+      if (!draggedItemRef.current || !Number.isFinite(clientY)) return;
+      dragPointerYRef.current = clientY;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const speed = computeDragAutoScrollSpeed(clientY, rect.top, rect.bottom);
+      if (speed === 0) {
+        stopAutoScroll();
+        return;
+      }
+      if (autoScrollRafRef.current === null) {
+        autoScrollLastTsRef.current = null;
+        autoScrollRafRef.current = window.requestAnimationFrame(stepAutoScroll);
+      }
+    },
+    [stepAutoScroll, stopAutoScroll],
+  );
+
+  React.useEffect(
+    () => () => {
+      clearHoverExpand();
+      stopAutoScroll();
+    },
+    [stopAutoScroll],
+  );
 
   const scheduleHoverExpand = (containerId: string) => {
     if (expandedIds.has(containerId)) return;
@@ -494,12 +668,36 @@ export function Sidebar({
     }, 450);
   };
 
-  const clearDragState = () => {
+  const clearDragState = React.useCallback(() => {
     clearHoverExpand();
+    stopAutoScroll();
+    dragPointerYRef.current = null;
     draggedItemRef.current = null;
     setDraggedItem(null);
     setDropTarget(null);
-  };
+  }, [stopAutoScroll]);
+
+  React.useEffect(() => {
+    if (!draggedItem) return;
+
+    const handleWindowDragOver = (e: DragEvent) => {
+      if (typeof e.clientY === 'number') {
+        updateDragAutoScroll(e.clientY);
+      }
+    };
+    const handleWindowDragCleanup = () => {
+      clearDragState();
+    };
+
+    window.addEventListener('dragover', handleWindowDragOver, true);
+    window.addEventListener('dragend', handleWindowDragCleanup, false);
+    window.addEventListener('drop', handleWindowDragCleanup, false);
+    return () => {
+      window.removeEventListener('dragover', handleWindowDragOver, true);
+      window.removeEventListener('dragend', handleWindowDragCleanup, false);
+      window.removeEventListener('drop', handleWindowDragCleanup, false);
+    };
+  }, [draggedItem, updateDragAutoScroll, clearDragState]);
 
   const resolveDragPayload = (e: React.DragEvent): DragPayload | null => {
     if (draggedItemRef.current) return draggedItemRef.current;
@@ -538,6 +736,7 @@ export function Sidebar({
   };
 
   const handleDragOverTarget = (e: React.DragEvent, target: DropTarget) => {
+    updateDragAutoScroll(e.clientY);
     const payload = resolveDragPayload(e);
     if (!payload || !canDropDraggedItem(payload, target, folders, savedRequests)) {
       return;
@@ -552,16 +751,26 @@ export function Sidebar({
       // Ignore read-only dataTransfer in test runners
     }
     setDropTarget(target);
-    scheduleHoverExpand(target.kind === 'folder' ? target.folderId : target.collectionId);
+    if (target.kind === 'folder' || target.kind === 'collection') {
+      scheduleHoverExpand(target.kind === 'folder' ? target.folderId : target.collectionId);
+    }
   };
 
-  const handleDragLeaveTarget = (e: React.DragEvent) => {
+  const handleDragLeaveTarget = (
+    e: React.DragEvent,
+    shouldClear?: (curr: DropTarget) => boolean,
+  ) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     clearHoverExpand();
-    setDropTarget(null);
+    setDropTarget((curr) => {
+      if (!curr) return null;
+      if (shouldClear && !shouldClear(curr)) return curr;
+      return null;
+    });
   };
 
   const handleDropOnTarget = async (e: React.DragEvent, target: DropTarget) => {
+    if (target.kind === 'request-insert') return;
     const payload = resolveDragPayload(e);
     clearDragState();
     if (!payload || !canDropDraggedItem(payload, target, folders, savedRequests)) {
@@ -589,6 +798,101 @@ export function Sidebar({
     const targetParentId = target.kind === 'folder' ? target.folderId : undefined;
     const movedReqIds = await moveFolder(payload.id, target.collectionId, targetParentId);
     syncMovedCollectionRequests(new Set(movedReqIds), target.collectionId);
+  };
+
+  const getRowDropPosition = (
+    e: React.DragEvent,
+    targetRequestId: string,
+  ): 'before' | 'after' => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.height > 0) {
+      return e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    }
+    if (
+      e.clientY === 0 &&
+      dropTarget?.kind === 'request-insert' &&
+      dropTarget.targetRequestId === targetRequestId
+    ) {
+      return dropTarget.position;
+    }
+    return 'after';
+  };
+
+  const handleDragOverRequestRow = (
+    e: React.DragEvent,
+    collectionId: string,
+    folderId: string | undefined,
+    targetRequestId: string,
+  ) => {
+    updateDragAutoScroll(e.clientY);
+    const payload = resolveDragPayload(e);
+    if (!payload || payload.kind !== 'request') {
+      return;
+    }
+
+    const position = getRowDropPosition(e, targetRequestId);
+    const target: Extract<DropTarget, { kind: 'request-insert' }> = {
+      kind: 'request-insert',
+      collectionId,
+      folderId,
+      targetRequestId,
+      position,
+    };
+
+    if (!canDropDraggedItem(payload, target, folders, savedRequests)) {
+      setDropTarget((curr) => (curr?.kind === 'request-insert' ? null : curr));
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'move';
+      }
+    } catch {
+      // Ignore read-only dataTransfer in test runners
+    }
+    clearHoverExpand();
+    setDropTarget(target);
+  };
+
+  const handleDropOnRequestRow = async (
+    e: React.DragEvent,
+    collectionId: string,
+    folderId: string | undefined,
+    targetRequestId: string,
+  ) => {
+    const payload = resolveDragPayload(e);
+    const position = getRowDropPosition(e, targetRequestId);
+    const target: Extract<DropTarget, { kind: 'request-insert' }> = {
+      kind: 'request-insert',
+      collectionId,
+      folderId,
+      targetRequestId,
+      position,
+    };
+    clearDragState();
+
+    if (!payload || !canDropDraggedItem(payload, target, folders, savedRequests)) {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const { targetIndex } = computeRequestInsertIndex(payload.id, target, savedRequests);
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      next.add(collectionId);
+      if (folderId) next.add(folderId);
+      return next;
+    });
+
+    const moved = await reorderSavedRequest(payload.id, collectionId, folderId, targetIndex);
+    if (moved) {
+      syncMovedSavedRequest(moved.id, moved.collectionId, moved.folderId);
+    }
   };
 
   const handleSortRequests = async (
@@ -624,10 +928,7 @@ export function Sidebar({
             r.url.toLowerCase().includes(q)),
       )
       .slice()
-      .sort(
-        (a, b) =>
-          a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt),
-      );
+      .sort(compareSavedRequestOrder);
 
     return (
       <>
@@ -661,7 +962,12 @@ export function Sidebar({
                     }
                     onDragEnd={clearDragState}
                     onDragOver={(e) => handleDragOverTarget(e, folderTarget)}
-                    onDragLeave={handleDragLeaveTarget}
+                    onDragLeave={(e) =>
+                      handleDragLeaveTarget(
+                        e,
+                        (curr) => curr.kind === 'folder' && curr.folderId === folder.id,
+                      )
+                    }
                     onDrop={(e) => void handleDropOnTarget(e, folderTarget)}
                     data-drop-target={`folder:${folder.id}`}
                     style={{ paddingLeft: `${depth * 12}px` }}
@@ -889,6 +1195,10 @@ export function Sidebar({
             renamingItem?.kind === 'request' && renamingItem.id === req.id;
           const isDraggedRequest =
             draggedItem?.kind === 'request' && draggedItem.id === req.id;
+          const insertPosition =
+            dropTarget?.kind === 'request-insert' && dropTarget.targetRequestId === req.id
+              ? dropTarget.position
+              : null;
 
           return (
             <ContextMenu key={req.id}>
@@ -899,6 +1209,7 @@ export function Sidebar({
                     else requestRowRefs.current.delete(req.id);
                   }}
                   data-request-id={req.id}
+                  data-drop-position={insertPosition ?? undefined}
                   data-active-request={isSelected ? 'true' : undefined}
                   aria-current={isSelected ? 'true' : undefined}
                   draggable={!isRenaming}
@@ -906,6 +1217,19 @@ export function Sidebar({
                     handleDragStartItem(e, { kind: 'request', id: req.id })
                   }
                   onDragEnd={clearDragState}
+                  onDragOver={(e) =>
+                    handleDragOverRequestRow(e, collectionId, parentId, req.id)
+                  }
+                  onDragLeave={(e) =>
+                    handleDragLeaveTarget(
+                      e,
+                      (curr) =>
+                        curr.kind === 'request-insert' && curr.targetRequestId === req.id,
+                    )
+                  }
+                  onDrop={(e) =>
+                    void handleDropOnRequestRow(e, collectionId, parentId, req.id)
+                  }
                   style={{ paddingLeft: `${depth * 12 + 16}px` }}
                   className={cn(
                     'group relative flex items-center gap-1.5 rounded px-1.5 py-1 text-xs transition-colors',
@@ -918,6 +1242,19 @@ export function Sidebar({
                       'bg-[var(--accent)]/25 ring-2 ring-inset ring-[var(--accent)]',
                   )}
                 >
+                  {insertPosition && (
+                    <div
+                      aria-hidden="true"
+                      style={{ left: `${depth * 12 + 12}px` }}
+                      className={cn(
+                        'pointer-events-none absolute right-1 z-20 flex items-center',
+                        insertPosition === 'before' ? '-top-[1px]' : '-bottom-[1px]',
+                      )}
+                    >
+                      <span className="-ml-1 h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" />
+                      <span className="h-[2px] flex-1 rounded-full bg-[var(--accent)]" />
+                    </div>
+                  )}
                   {isRenaming ? (
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span
@@ -1159,7 +1496,12 @@ export function Sidebar({
       )}
 
       {/* Main Content */}
-      <div className="min-h-0 flex-1 overflow-auto p-1.5 rift-scroll">
+      <div
+        ref={scrollContainerRef}
+        data-sidebar-scroll="true"
+        onDragOver={(e) => updateDragAutoScroll(e.clientY)}
+        className="min-h-0 flex-1 overflow-auto p-1.5 rift-scroll"
+      >
         {view === 'collections' && (
           <>
             {collections.length === 0 ? (
@@ -1204,7 +1546,12 @@ export function Sidebar({
                         <ContextMenuTrigger asChild>
                           <div
                             onDragOver={(e) => handleDragOverTarget(e, colTarget)}
-                            onDragLeave={handleDragLeaveTarget}
+                            onDragLeave={(e) =>
+                              handleDragLeaveTarget(
+                                e,
+                                (curr) => curr.kind === 'collection' && curr.collectionId === col.id,
+                              )
+                            }
                             onDrop={(e) => void handleDropOnTarget(e, colTarget)}
                             data-drop-target={`collection:${col.id}`}
                             className={cn(

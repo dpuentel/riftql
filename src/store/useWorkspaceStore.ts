@@ -75,6 +75,12 @@ interface WorkspaceState {
     targetCollectionId: string,
     targetFolderId?: string,
   ) => Promise<SavedRequestRecord | undefined>;
+  reorderSavedRequest: (
+    id: string,
+    targetCollectionId: string,
+    targetFolderId: string | undefined,
+    targetIndex: number,
+  ) => Promise<SavedRequestRecord | undefined>;
   moveFolder: (
     id: string,
     targetCollectionId: string,
@@ -393,6 +399,82 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       savedRequests: state.savedRequests.map((r) => (r.id === updated.id ? updated : r)),
     }));
     return updated;
+  },
+
+  reorderSavedRequest: async (id, targetCollectionId, targetFolderId, targetIndex) => {
+    const existing = get().savedRequests.find((r) => r.id === id);
+    if (!existing) return undefined;
+
+    const sortSiblings = (a: SavedRequestRecord, b: SavedRequestRecord) =>
+      a.sortOrder - b.sortOrder ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.id.localeCompare(b.id);
+
+    const updatedAll = await tryInvoke<SavedRequestRecord[]>(
+      'reorder_saved_request_cmd',
+      {
+        id,
+        targetCollectionId,
+        targetFolderId: targetFolderId ?? null,
+        targetIndex: Math.max(0, Math.floor(targetIndex)),
+      },
+      () => {
+        const all = get().savedRequests;
+        const normalizedTargetFolder = targetFolderId ?? undefined;
+        const prevCollectionId = existing.collectionId;
+        const prevFolderId = existing.folderId ?? undefined;
+        const ts = nowIso();
+
+        const targetSiblings = all
+          .filter(
+            (r) =>
+              r.id !== id &&
+              r.collectionId === targetCollectionId &&
+              (r.folderId ?? undefined) === normalizedTargetFolder,
+          )
+          .slice()
+          .sort(sortSiblings);
+
+        const clampedIndex = Math.max(0, Math.min(Math.floor(targetIndex), targetSiblings.length));
+        const movedRecord: SavedRequestRecord = {
+          ...existing,
+          collectionId: targetCollectionId,
+          folderId: normalizedTargetFolder,
+          updatedAt: ts,
+        };
+        targetSiblings.splice(clampedIndex, 0, movedRecord);
+
+        const nextOrderById = new Map<string, number>();
+        targetSiblings.forEach((r, idx) => nextOrderById.set(r.id, idx));
+
+        if (prevCollectionId !== targetCollectionId || prevFolderId !== normalizedTargetFolder) {
+          const prevSiblings = all
+            .filter(
+              (r) =>
+                r.id !== id &&
+                r.collectionId === prevCollectionId &&
+                (r.folderId ?? undefined) === prevFolderId,
+            )
+            .slice()
+            .sort(sortSiblings);
+          prevSiblings.forEach((r, idx) => nextOrderById.set(r.id, idx));
+        }
+
+        return all.map((r) => {
+          if (r.id === id) {
+            return {
+              ...movedRecord,
+              sortOrder: nextOrderById.get(id) ?? clampedIndex,
+            };
+          }
+          const nextOrder = nextOrderById.get(r.id);
+          return nextOrder !== undefined ? { ...r, sortOrder: nextOrder, updatedAt: ts } : r;
+        });
+      },
+    );
+
+    set({ savedRequests: updatedAll });
+    return updatedAll.find((r) => r.id === id);
   },
 
   moveFolder: async (id, targetCollectionId, targetParentId) => {

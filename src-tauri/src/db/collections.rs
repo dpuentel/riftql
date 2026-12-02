@@ -803,3 +803,127 @@ pub fn sort_saved_requests_alphabetically(
     tx.commit()?;
     list_saved_requests(conn)
 }
+
+fn query_sibling_request_ids(
+    tx: &rusqlite::Transaction<'_>,
+    collection_id: &str,
+    folder_id: Option<&str>,
+    exclude_id: &str,
+) -> AppResult<Vec<String>> {
+    match folder_id {
+        Some(fid) => {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM saved_requests
+                 WHERE collection_id = ?1 AND folder_id = ?2 AND id != ?3
+                 ORDER BY sort_order ASC, created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![collection_id, fid, exclude_id], |row| {
+                row.get::<_, String>(0)
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        }
+        None => {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM saved_requests
+                 WHERE collection_id = ?1 AND folder_id IS NULL AND id != ?2
+                 ORDER BY sort_order ASC, created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![collection_id, exclude_id], |row| {
+                row.get::<_, String>(0)
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        }
+    }
+}
+
+pub fn reorder_saved_request(
+    conn: &mut Connection,
+    request_id: &str,
+    target_collection_id: &str,
+    target_folder_id: Option<&str>,
+    target_index: usize,
+) -> AppResult<Vec<SavedRequestRecord>> {
+    let tx = conn.transaction()?;
+
+    let existing_container: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT collection_id, folder_id FROM saved_requests WHERE id = ?1",
+            params![request_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (prev_collection_id, prev_folder_id) = existing_container
+        .ok_or_else(|| AppError::NotFound(format!("Saved request {request_id} not found")))?;
+
+    let col_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = ?1)",
+        params![target_collection_id],
+        |row| row.get(0),
+    )?;
+    if !col_exists {
+        return Err(AppError::NotFound(format!(
+            "Target collection {target_collection_id} not found"
+        )));
+    }
+
+    if let Some(folder_id) = target_folder_id {
+        let folder_col: Option<String> = tx
+            .query_row(
+                "SELECT collection_id FROM folders WHERE id = ?1",
+                params![folder_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match folder_col {
+            None => {
+                return Err(AppError::NotFound(format!(
+                    "Target folder {folder_id} not found"
+                )));
+            }
+            Some(col_id) if col_id != target_collection_id => {
+                return Err(AppError::Validation(
+                    "Target folder does not belong to target collection".to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let mut target_siblings =
+        query_sibling_request_ids(&tx, target_collection_id, target_folder_id, request_id)?;
+    let insert_idx = target_index.min(target_siblings.len());
+    target_siblings.insert(insert_idx, request_id.to_string());
+
+    let now = Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE saved_requests
+         SET collection_id = ?2, folder_id = ?3, updated_at = ?4
+         WHERE id = ?1",
+        params![request_id, target_collection_id, target_folder_id, now],
+    )?;
+
+    for (idx, req_id) in target_siblings.iter().enumerate() {
+        tx.execute(
+            "UPDATE saved_requests SET sort_order = ?2, updated_at = ?3 WHERE id = ?1",
+            params![req_id, idx as i64, now],
+        )?;
+    }
+
+    if prev_collection_id != target_collection_id || prev_folder_id.as_deref() != target_folder_id {
+        let prev_siblings = query_sibling_request_ids(
+            &tx,
+            &prev_collection_id,
+            prev_folder_id.as_deref(),
+            request_id,
+        )?;
+        for (idx, req_id) in prev_siblings.iter().enumerate() {
+            tx.execute(
+                "UPDATE saved_requests SET sort_order = ?2, updated_at = ?3 WHERE id = ?1",
+                params![req_id, idx as i64, now],
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    list_saved_requests(conn)
+}
