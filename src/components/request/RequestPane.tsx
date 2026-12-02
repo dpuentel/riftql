@@ -4,6 +4,7 @@ import {
   Code2,
   Import,
   Link2,
+  LocateFixed,
   Pencil,
   Save,
   Send,
@@ -56,6 +57,7 @@ export interface RequestPaneProps {
   onOpenCodeSnippet?: () => void;
   onOpenImportCurl?: () => void;
   onPasteCurlInUrl?: (curlCommand: string) => boolean;
+  onLocateActiveRequest?: () => void;
   renderGraphQLEditor?: (
     draft: RequestDraft,
     onChange: (updater: (d: RequestDraft) => RequestDraft) => void,
@@ -69,6 +71,7 @@ export function RequestPane({
   onOpenCodeSnippet,
   onOpenImportCurl,
   onPasteCurlInUrl,
+  onLocateActiveRequest,
   renderGraphQLEditor,
 }: RequestPaneProps) {
   const activeTabId = useTabsStore((s) => s.activeTabId);
@@ -256,11 +259,24 @@ export function RequestPane({
       <div className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
-            {breadcrumbSegments.length > 0 && (
-              <span className="truncate text-[0.75rem] text-[var(--text-secondary)]">
-                {breadcrumbSegments.join(' / ')} /
-              </span>
-            )}
+            {breadcrumbSegments.length > 0 &&
+              (onLocateActiveRequest && tab.savedRequestId ? (
+                <ActionTooltip label="Locate in Collections">
+                  <button
+                    type="button"
+                    aria-label="Locate active request in collections"
+                    onClick={onLocateActiveRequest}
+                    className="inline-flex min-w-0 cursor-pointer items-center gap-1 truncate rounded px-1 py-0.5 text-[0.75rem] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <LocateFixed className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">{breadcrumbSegments.join(' / ')} /</span>
+                  </button>
+                </ActionTooltip>
+              ) : (
+                <span className="truncate text-[0.75rem] text-[var(--text-secondary)]">
+                  {breadcrumbSegments.join(' / ')} /
+                </span>
+              ))}
             {editingName ? (
               <Input
                 autoFocus

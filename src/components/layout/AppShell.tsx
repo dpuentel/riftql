@@ -70,6 +70,7 @@ export function AppShell(props: AppShellModalSlots = {}) {
   >();
   const [editingFolder, setEditingFolder] = React.useState<FolderRecord | undefined>();
   const [splitRatio, setSplitRatio] = React.useState(0.5);
+  const [locateRequestTrigger, setLocateRequestTrigger] = React.useState(0);
   const [sidebarWidth, setSidebarWidth] = React.useState(() => {
     if (typeof localStorage === 'undefined') return 260;
     try {
@@ -104,6 +105,15 @@ export function AppShell(props: AppShellModalSlots = {}) {
 
   const environments = useWorkspaceStore((s) => s.environments);
   const customEnvs = environments.filter((e) => !e.isGlobal);
+
+  const handleLocateActiveRequest = React.useCallback(() => {
+    setSidebarOpen(true);
+    setLocateRequestTrigger((n) => n + 1);
+  }, [setSidebarOpen]);
+
+  const handleLocateHandled = React.useCallback(() => {
+    setLocateRequestTrigger(0);
+  }, []);
 
   const handlePointerMove = React.useCallback(
     (e: PointerEvent) => {
@@ -287,6 +297,8 @@ export function AppShell(props: AppShellModalSlots = {}) {
                 setEditingFolder(folder);
               }}
               createCollectionTrigger={props.createCollectionTrigger}
+              locateRequestTrigger={locateRequestTrigger}
+              onLocateHandled={handleLocateHandled}
             />
             <div
               role="separator"
@@ -321,6 +333,7 @@ export function AppShell(props: AppShellModalSlots = {}) {
               onOpenCodeSnippet={() => props.setCodeSnippetOpen?.(true)}
               onOpenImportCurl={() => props.setImportCurlOpen?.(true)}
               onPasteCurlInUrl={props.onPasteCurlInUrl}
+              onLocateActiveRequest={handleLocateActiveRequest}
             />
           </div>
 

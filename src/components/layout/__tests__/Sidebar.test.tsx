@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Sidebar, canDropDraggedItem } from '@/components/layout/Sidebar';
+import { Sidebar, canDropDraggedItem, collectAncestorContainerIds } from '@/components/layout/Sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { setTauriBridgeAdapter } from '@/lib/tauri';
 import { DEFAULT_SETTINGS, useSettingsStore } from '@/store/useSettingsStore';
@@ -387,5 +387,149 @@ describe('Sidebar collections, subfolders, delete folder, and rename actions', (
         .map((r) => r.name);
       expect(sorted).toEqual(['Alpha Users', 'Middle Users', 'Zebra Users']);
     });
+  });
+
+  it('locates active deeply nested saved request by expanding ancestors, clearing mismatched filter, scrolling, and shading row', async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    useWorkspaceStore.setState({
+      collections: [
+        {
+          id: 'col-1',
+          name: 'Platform API',
+          description: '',
+          auth: { type: 'none' },
+          variables: [],
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      folders: [
+        {
+          id: 'fld-1',
+          collectionId: 'col-1',
+          name: 'Auth',
+          auth: { type: 'inherit' },
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'fld-2',
+          collectionId: 'col-1',
+          parentId: 'fld-1',
+          name: 'Tokens',
+          auth: { type: 'inherit' },
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      savedRequests: [
+        {
+          id: 'req-deep',
+          collectionId: 'col-1',
+          folderId: 'fld-2',
+          name: 'Refresh Token',
+          protocol: 'rest',
+          method: 'POST',
+          url: 'https://api.test/oauth/token',
+          params: [],
+          headers: [],
+          auth: { type: 'inherit' },
+          body: { mode: 'none' },
+          graphql: { query: '', variables: '{}' },
+          settings: {},
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+
+    // Helper collects collection + root-to-leaf ancestor folders and handles cycles safely
+    const targetReq = useWorkspaceStore.getState().savedRequests[0]!;
+    expect(
+      collectAncestorContainerIds(targetReq, useWorkspaceStore.getState().folders),
+    ).toEqual(['col-1', 'fld-1', 'fld-2']);
+    expect(
+      collectAncestorContainerIds(targetReq, [
+        {
+          id: 'fld-1',
+          collectionId: 'col-1',
+          parentId: 'fld-2',
+          name: 'Auth',
+          auth: { type: 'inherit' },
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'fld-2',
+          collectionId: 'col-1',
+          parentId: 'fld-1',
+          name: 'Tokens',
+          auth: { type: 'inherit' },
+          sortOrder: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ]),
+    ).toEqual(['col-1', 'fld-1', 'fld-2']);
+
+    useTabsStore.setState({
+      tabs: [
+        {
+          id: 'tab-deep',
+          savedRequestId: 'req-deep',
+          collectionId: 'col-1',
+          folderId: 'fld-2',
+          title: 'Refresh Token',
+          isDirty: false,
+          draft: { ...createEmptyDraft('rest'), id: 'req-deep', name: 'Refresh Token' },
+          isLoading: false,
+        },
+        {
+          id: 'tab-unsaved',
+          title: 'Untitled Request',
+          isDirty: false,
+          draft: createEmptyDraft('rest'),
+          isLoading: false,
+        },
+      ],
+      activeTabId: 'tab-deep',
+    });
+
+    renderSidebar();
+
+    // Collapsed initially
+    expect(screen.queryByText('Refresh Token')).not.toBeInTheDocument();
+
+    // Type a conflicting filter
+    const filterInput = screen.getByLabelText('Sidebar filter');
+    await user.type(filterInput, 'nonexistent');
+
+    // Click Locate Active Request (bullseye icon)
+    const locateBtn = screen.getByRole('button', { name: 'Locate Active Request' });
+    expect(locateBtn).toBeEnabled();
+    await user.click(locateBtn);
+
+    expect(filterInput).toHaveValue('');
+    expect(screen.getByText('Auth')).toBeInTheDocument();
+    expect(screen.getByText('Tokens')).toBeInTheDocument();
+
+    const row = screen.getByText('Refresh Token').closest('[data-request-id="req-deep"]');
+    expect(row).toHaveAttribute('data-active-request', 'true');
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+
+    // Switch to unsaved tab -> Locate button disables
+    act(() => {
+      useTabsStore.setState({ activeTabId: 'tab-unsaved' });
+    });
+    expect(screen.getByRole('button', { name: 'Locate Active Request' })).toBeDisabled();
   });
 });

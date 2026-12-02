@@ -13,6 +13,7 @@ import {
   History,
   Layers,
   Link2,
+  LocateFixed,
   Pencil,
   Plus,
   Search,
@@ -106,6 +107,28 @@ export function canDropDraggedItem(
   return true;
 }
 
+/**
+ * Collects a saved request's collection ID and all nested ancestor folder IDs (root-to-leaf order)
+ * with cycle protection so container trees can expand directly to reveal the request.
+ */
+export function collectAncestorContainerIds(
+  req: SavedRequestRecord,
+  folders: FolderRecord[],
+): string[] {
+  const folderMap = new Map(folders.map((f) => [f.id, f]));
+  const ancestorFolders: string[] = [];
+  const visited = new Set<string>();
+  let cursor = req.folderId;
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    const folder = folderMap.get(cursor);
+    if (!folder || folder.collectionId !== req.collectionId) break;
+    ancestorFolders.unshift(folder.id);
+    cursor = folder.parentId;
+  }
+  return [req.collectionId, ...ancestorFolders];
+}
+
 interface SidebarProps {
   onOpenEnvironments: () => void;
   onOpenCookies: () => void;
@@ -118,6 +141,8 @@ interface SidebarProps {
   onEditCollection: (collection: CollectionRecord) => void;
   onEditFolder: (folder: FolderRecord) => void;
   createCollectionTrigger?: number;
+  locateRequestTrigger?: number;
+  onLocateHandled?: () => void;
   width?: number;
 }
 
@@ -166,6 +191,8 @@ export function Sidebar({
   onEditCollection,
   onEditFolder,
   createCollectionTrigger,
+  locateRequestTrigger,
+  onLocateHandled,
   width,
 }: SidebarProps) {
   const [view, setView] = React.useState<SidebarView>('collections');
@@ -178,9 +205,16 @@ export function Sidebar({
   const [confirmDelete, setConfirmDelete] = React.useState<RenameTarget | null>(null);
   const [draggedItem, setDraggedItem] = React.useState<DragPayload | null>(null);
   const [dropTarget, setDropTarget] = React.useState<DropTarget | null>(null);
+  const [pendingScrollRequestId, setPendingScrollRequestId] = React.useState<string | null>(null);
+  const [highlightedRequestId, setHighlightedRequestId] = React.useState<string | null>(null);
   const skipRenameBlurRef = React.useRef(false);
   const draggedItemRef = React.useRef<DragPayload | null>(null);
   const hoverExpandTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestRowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  const locateActiveRequestRef = React.useRef<() => void>(() => {});
+  const onLocateHandledRef = React.useRef(onLocateHandled);
+  onLocateHandledRef.current = onLocateHandled;
 
   const collections = useWorkspaceStore((s) => s.collections);
   const folders = useWorkspaceStore((s) => s.folders);
@@ -210,6 +244,13 @@ export function Sidebar({
   const activeSavedRequestId = useTabsStore(
     (s) => s.tabs.find((t) => t.id === s.activeTabId)?.savedRequestId,
   );
+  const activeSavedRequest = React.useMemo(
+    () =>
+      activeSavedRequestId
+        ? savedRequests.find((r) => r.id === activeSavedRequestId)
+        : undefined,
+    [activeSavedRequestId, savedRequests],
+  );
 
   const settings = useSettingsStore((s) => s.settings);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
@@ -220,6 +261,65 @@ export function Sidebar({
       setCreatingCollection(true);
     }
   }, [createCollectionTrigger]);
+
+  React.useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const locateActiveRequest = React.useCallback(() => {
+    if (!activeSavedRequest) return;
+
+    setView('collections');
+
+    const trimmedFilter = search.trim().toLowerCase();
+    if (
+      trimmedFilter &&
+      !activeSavedRequest.name.toLowerCase().includes(trimmedFilter) &&
+      !activeSavedRequest.url.toLowerCase().includes(trimmedFilter)
+    ) {
+      setSearch('');
+    }
+
+    const ancestorIds = collectAncestorContainerIds(activeSavedRequest, folders);
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ancestorIds) {
+        next.add(id);
+      }
+      return next;
+    });
+
+    setPendingScrollRequestId(activeSavedRequest.id);
+    setHighlightedRequestId(activeSavedRequest.id);
+
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedRequestId((curr) => (curr === activeSavedRequest.id ? null : curr));
+      highlightTimerRef.current = null;
+    }, 1400);
+  }, [activeSavedRequest, folders, search]);
+
+  locateActiveRequestRef.current = locateActiveRequest;
+
+  React.useEffect(() => {
+    if (!locateRequestTrigger || locateRequestTrigger <= 0) return;
+    locateActiveRequestRef.current();
+    onLocateHandledRef.current?.();
+  }, [locateRequestTrigger]);
+
+  React.useEffect(() => {
+    if (!pendingScrollRequestId || view !== 'collections') return;
+    const row = requestRowRefs.current.get(pendingScrollRequestId);
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    setPendingScrollRequestId(null);
+  }, [pendingScrollRequestId, expandedIds, view, search]);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -794,6 +894,13 @@ export function Sidebar({
             <ContextMenu key={req.id}>
               <ContextMenuTrigger asChild>
                 <div
+                  ref={(node) => {
+                    if (node) requestRowRefs.current.set(req.id, node);
+                    else requestRowRefs.current.delete(req.id);
+                  }}
+                  data-request-id={req.id}
+                  data-active-request={isSelected ? 'true' : undefined}
+                  aria-current={isSelected ? 'true' : undefined}
                   draggable={!isRenaming}
                   onDragStart={(e) =>
                     handleDragStartItem(e, { kind: 'request', id: req.id })
@@ -801,12 +908,14 @@ export function Sidebar({
                   onDragEnd={clearDragState}
                   style={{ paddingLeft: `${depth * 12 + 16}px` }}
                   className={cn(
-                    'group flex items-center gap-1.5 rounded px-1.5 py-1 text-xs transition-colors',
+                    'group relative flex items-center gap-1.5 rounded px-1.5 py-1 text-xs transition-colors',
                     !isRenaming && 'cursor-grab active:cursor-grabbing',
                     isDraggedRequest && 'opacity-50',
                     isSelected
-                      ? 'bg-[var(--accent-muted)] text-[var(--text-primary)]'
+                      ? 'bg-[var(--accent-muted)] font-medium text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent)]/40 before:absolute before:top-1 before:bottom-1 before:left-0.5 before:w-[2.5px] before:rounded-full before:bg-[var(--accent)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                    highlightedRequestId === req.id &&
+                      'bg-[var(--accent)]/25 ring-2 ring-inset ring-[var(--accent)]',
                   )}
                 >
                   {isRenaming ? (
@@ -982,6 +1091,17 @@ export function Sidebar({
         </div>
         {view === 'collections' && (
           <div className="flex shrink-0 items-center gap-1">
+            <ActionTooltip label="Locate Active Request">
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="Locate Active Request"
+                disabled={!activeSavedRequest}
+                onClick={locateActiveRequest}
+              >
+                <LocateFixed className="h-3.5 w-3.5" />
+              </Button>
+            </ActionTooltip>
             <ActionTooltip label="New Collection" actionId="newCollection">
               <Button
                 size="icon"
