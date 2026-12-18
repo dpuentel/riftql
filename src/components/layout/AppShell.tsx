@@ -2,16 +2,21 @@ import * as React from 'react';
 import {
   Columns2,
   Command,
+  Copy,
   Globe,
+  Minus,
   Moon,
   PanelLeft,
   Rows2,
   Settings,
+  Square,
   Sun,
+  X,
 } from 'lucide-react';
 import { RiftLogo } from '@/components/brand/RiftLogo';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { TabBar } from '@/components/layout/TabBar';
+import { WindowResizeHandles } from '@/components/layout/WindowResizeHandles';
 import { CollectionSettingsModal } from '@/components/modals/CollectionSettingsModal';
 import { CookieJarModal } from '@/components/modals/CookieJarModal';
 import { EnvironmentModal } from '@/components/modals/EnvironmentModal';
@@ -27,6 +32,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  closeWindow,
+  getWindowChromeState,
+  minimizeWindow,
+  onWindowResized,
+  startWindowDragging,
+  toggleMaximizeWindow,
+  type WindowChromeState,
+} from '@/lib/tauri';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
@@ -71,6 +85,10 @@ export function AppShell(props: AppShellModalSlots = {}) {
   const [editingFolder, setEditingFolder] = React.useState<FolderRecord | undefined>();
   const [splitRatio, setSplitRatio] = React.useState(0.5);
   const [locateRequestTrigger, setLocateRequestTrigger] = React.useState(0);
+  const [windowChrome, setWindowChrome] = React.useState<WindowChromeState>({
+    customTitlebar: false,
+    maximized: false,
+  });
   const [sidebarWidth, setSidebarWidth] = React.useState(() => {
     if (typeof localStorage === 'undefined') return 260;
     try {
@@ -157,10 +175,69 @@ export function AppShell(props: AppShellModalSlots = {}) {
     };
   }, [handlePointerMove, stopDragging]);
 
+  React.useEffect(() => {
+    let active = true;
+    let unlistenResize: (() => void) | null = null;
+
+    void getWindowChromeState().then((state) => {
+      if (active) setWindowChrome(state);
+    });
+    void onWindowResized((maximized) => {
+      if (active) {
+        setWindowChrome((prev) =>
+          prev.maximized === maximized ? prev : { ...prev, maximized },
+        );
+      }
+    }).then((fn) => {
+      if (active) unlistenResize = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unlistenResize?.();
+    };
+  }, []);
+
+  const handleHeaderMouseDown = React.useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (!windowChrome.customTitlebar || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'button, a, input, select, textarea, [role="tab"], [role="menuitem"], [role="combobox"], [data-no-drag]',
+        )
+      ) {
+        return;
+      }
+      if (e.detail === 2) {
+        void toggleMaximizeWindow().then((next) =>
+          setWindowChrome((prev) =>
+            prev.maximized === next ? prev : { ...prev, maximized: next },
+          ),
+        );
+      } else if (e.detail === 1) {
+        void startWindowDragging();
+      }
+    },
+    [windowChrome.customTitlebar],
+  );
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+    <div
+      className={cn(
+        'flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]',
+        windowChrome.customTitlebar &&
+          !windowChrome.maximized &&
+          'border border-[var(--border-strong)]',
+      )}
+    >
       {/* Top Window Chrome / Tab Bar */}
-      <header className="flex h-10 shrink-0 items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2">
+      <header
+        data-tauri-drag-region={windowChrome.customTitlebar ? '' : undefined}
+        onMouseDown={handleHeaderMouseDown}
+        className="flex h-10 shrink-0 items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 select-none"
+      >
         <div className="flex items-center gap-2 pr-1">
           <RiftLogo size={18} />
           <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">
@@ -271,6 +348,63 @@ export function AppShell(props: AppShellModalSlots = {}) {
               <Settings className="h-3.5 w-3.5" />
             </Button>
           </ActionTooltip>
+
+          {windowChrome.customTitlebar && (
+            <>
+              <span
+                aria-hidden="true"
+                className="mx-1 h-4 w-px bg-[var(--border-subtle)]"
+              />
+              <div
+                role="group"
+                aria-label="Window controls"
+                data-testid="window-controls"
+                className="flex items-center gap-0.5"
+              >
+                <ActionTooltip label="Minimize">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Minimize window"
+                    onClick={() => void minimizeWindow()}
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </Button>
+                </ActionTooltip>
+                <ActionTooltip label={windowChrome.maximized ? 'Restore' : 'Maximize'}>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={windowChrome.maximized ? 'Restore window' : 'Maximize window'}
+                    onClick={() =>
+                      void toggleMaximizeWindow().then((next) =>
+                        setWindowChrome((prev) =>
+                          prev.maximized === next ? prev : { ...prev, maximized: next },
+                        ),
+                      )
+                    }
+                  >
+                    {windowChrome.maximized ? (
+                      <Copy className="h-3 w-3 -scale-x-100" />
+                    ) : (
+                      <Square className="h-3 w-3" />
+                    )}
+                  </Button>
+                </ActionTooltip>
+                <ActionTooltip label="Close">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Close window"
+                    onClick={() => void closeWindow()}
+                    className="hover:bg-[#DC2626] hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </ActionTooltip>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -381,6 +515,9 @@ export function AppShell(props: AppShellModalSlots = {}) {
       />
 
       {props.extraModals}
+      <WindowResizeHandles
+        enabled={windowChrome.customTitlebar && !windowChrome.maximized}
+      />
     </div>
   );
 }

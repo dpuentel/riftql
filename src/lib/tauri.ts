@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 export interface DialogFilter {
@@ -130,5 +131,117 @@ export async function listenEvent<T>(
   const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(event, (ev) => {
     handler(ev.payload);
+  });
+}
+
+export type WindowResizeDirection =
+  | 'East'
+  | 'North'
+  | 'NorthEast'
+  | 'NorthWest'
+  | 'South'
+  | 'SouthEast'
+  | 'SouthWest'
+  | 'West';
+
+export interface WindowChromeState {
+  customTitlebar: boolean;
+  maximized: boolean;
+}
+
+const mockWindowResizeListeners = new Set<(maximized: boolean) => void>();
+let mockWindowChromeState: WindowChromeState = {
+  customTitlebar: false,
+  maximized: false,
+};
+
+export function __setMockWindowChromeState(next: Partial<WindowChromeState>): void {
+  const prevMaximized = mockWindowChromeState.maximized;
+  mockWindowChromeState = {
+    ...mockWindowChromeState,
+    ...next,
+  };
+  if (mockWindowChromeState.maximized !== prevMaximized) {
+    for (const listener of mockWindowResizeListeners) {
+      listener(mockWindowChromeState.maximized);
+    }
+  }
+}
+
+export function __resetMockWindowChromeState(): void {
+  mockWindowResizeListeners.clear();
+  mockWindowChromeState = { customTitlebar: false, maximized: false };
+}
+
+export async function getWindowChromeState(): Promise<WindowChromeState> {
+  if (!isTauriRuntime()) {
+    return { ...mockWindowChromeState };
+  }
+  try {
+    const win = getCurrentWindow();
+    const [decorated, maximized] = await Promise.all([win.isDecorated(), win.isMaximized()]);
+    return {
+      customTitlebar: !decorated,
+      maximized,
+    };
+  } catch {
+    return { customTitlebar: false, maximized: false };
+  }
+}
+
+export async function minimizeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().minimize();
+}
+
+export async function toggleMaximizeWindow(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const next = !mockWindowChromeState.maximized;
+    mockWindowChromeState = {
+      ...mockWindowChromeState,
+      maximized: next,
+    };
+    for (const listener of mockWindowResizeListeners) {
+      listener(next);
+    }
+    return next;
+  }
+  const win = getCurrentWindow();
+  await win.toggleMaximize();
+  return win.isMaximized();
+}
+
+export async function closeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().close();
+}
+
+export async function startWindowDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().startDragging();
+}
+
+export async function startWindowResizeDragging(
+  direction: WindowResizeDirection,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().startResizeDragging(direction);
+}
+
+export async function onWindowResized(
+  handler: (maximized: boolean) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    mockWindowResizeListeners.add(handler);
+    return () => {
+      mockWindowResizeListeners.delete(handler);
+    };
+  }
+  const win = getCurrentWindow();
+  return win.onResized(() => {
+    void win
+      .isMaximized()
+      .then(handler)
+      .catch(() => {});
   });
 }
