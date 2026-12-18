@@ -17,11 +17,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            if let (Some(window), Some(icon)) = (
-                app.get_webview_window("main"),
-                app.default_window_icon(),
-            ) {
-                let _ = window.set_icon(icon.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = window.set_icon(icon.clone());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = window.set_decorations(false);
+                }
             }
 
             #[cfg(target_os = "linux")]
