@@ -201,11 +201,15 @@ export function AppShell(props: AppShellModalSlots = {}) {
 
   const handleHeaderMouseDown = React.useCallback(
     (e: React.MouseEvent<HTMLElement>) => {
-      if (!windowChrome.customTitlebar || e.button !== 0) return;
+      if (!windowChrome.customTitlebar || e.button !== 0 || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
+      // Ignore synthetic React events bubbling out of portals (e.g. Radix Select/ContextMenu)
+      if (!target || !e.currentTarget.contains(target)) {
+        return;
+      }
       if (
-        target?.closest(
-          'button, a, input, select, textarea, [role="tab"], [role="menuitem"], [role="combobox"], [data-no-drag]',
+        target.closest(
+          'button, a, input, select, textarea, [role="tab"], [role="menuitem"], [role="combobox"], [role="option"], [role="listbox"], [role="menu"], [data-no-drag]',
         )
       ) {
         return;

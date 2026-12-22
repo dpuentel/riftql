@@ -1,15 +1,25 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/components/layout/AppShell';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   __resetMockWindowChromeState,
   __setMockWindowChromeState,
   setTauriBridgeAdapter,
+  startWindowDragging,
 } from '@/lib/tauri';
 import { DEFAULT_SETTINGS, useSettingsStore } from '@/store/useSettingsStore';
 import { createEmptyDraft, useTabsStore } from '@/store/useTabsStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+
+vi.mock('@/lib/tauri', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tauri')>();
+  return {
+    ...actual,
+    startWindowDragging: vi.fn(actual.startWindowDragging),
+  };
+});
 
 function renderAppShell() {
   return render(
@@ -23,6 +33,7 @@ describe('AppShell Linux custom titlebar window controls', () => {
   beforeEach(() => {
     setTauriBridgeAdapter(null);
     __resetMockWindowChromeState();
+    vi.mocked(startWindowDragging).mockClear();
     useSettingsStore.setState({
       settings: { ...DEFAULT_SETTINGS },
       resolvedTheme: 'dark',
@@ -37,6 +48,14 @@ describe('AppShell Linux custom titlebar window controls', () => {
           id: 'env-global',
           name: 'Global',
           isGlobal: true,
+          variables: [],
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'env-staging',
+          name: 'Staging',
+          isGlobal: false,
           variables: [],
           createdAt: '',
           updatedAt: '',
@@ -120,5 +139,51 @@ describe('AppShell Linux custom titlebar window controls', () => {
     });
     await within(controls).findByRole('button', { name: 'Maximize window' });
     expect(screen.getByTestId('window-resize-handles')).toBeInTheDocument();
+  });
+
+  it('switches environment and opens Manage Environments without triggering window drag from portal options', async () => {
+    if (!Element.prototype.hasPointerCapture) {
+      Element.prototype.hasPointerCapture = () => false;
+    }
+    if (!Element.prototype.setPointerCapture) {
+      Element.prototype.setPointerCapture = () => {};
+    }
+    if (!Element.prototype.releasePointerCapture) {
+      Element.prototype.releasePointerCapture = () => {};
+    }
+    if (!Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = () => {};
+    }
+
+    const user = userEvent.setup();
+    __setMockWindowChromeState({ customTitlebar: true, maximized: false });
+
+    renderAppShell();
+    await screen.findByTestId('window-controls');
+
+    // Empty header space still triggers window dragging
+    const header = document.querySelector('header')!;
+    fireEvent.mouseDown(header, { button: 0, detail: 1 });
+    expect(startWindowDragging).toHaveBeenCalledTimes(1);
+
+    vi.mocked(startWindowDragging).mockClear();
+
+    // Switching environment via portaled Radix Select option must not trigger window drag
+    const envTrigger = screen.getByRole('combobox', { name: 'Active environment' });
+    await user.click(envTrigger);
+    const stagingOption = await screen.findByRole('option', { name: 'Staging' });
+    await user.click(stagingOption);
+
+    expect(startWindowDragging).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState().settings.activeEnvironmentId).toBe('env-staging');
+
+    // Opening Manage Environments… via portaled option must not trigger window drag
+    await user.click(envTrigger);
+    const manageOption = await screen.findByRole('option', { name: 'Manage Environments…' });
+    await user.click(manageOption);
+
+    expect(startWindowDragging).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Manage Environments')).toBeInTheDocument();
   });
 });
